@@ -693,6 +693,11 @@
          (next-map)
          (start-level)
          #f)
+        ((= playstate ex_warped)
+         ;; The debug command already selected mapon; skip the completion path.
+         (set! oldscore score)
+         (start-level)
+         #f)
         ((= playstate ex_died)
          (Died)
          (if (> lives -1)
