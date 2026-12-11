@@ -5800,7 +5800,7 @@ namespace
 			emit_to_reg(forms[form_count - 1], dst);
 		}
 
-		void emit_ignoring_result(Expr* expr)
+		static bool is_effect_noop(Expr* expr)
 		{
 			switch (expr->kind)
 			{
@@ -5812,14 +5812,33 @@ namespace
 				case ExprKind::UnknownLit:
 				case ExprKind::VarRef:
 				case ExprKind::PrimRef:
-					return;
+					return true;
+				default:
+					return false;
+			}
+		}
+
+		void emit_ignoring_result(Expr* expr)
+		{
+			if (is_effect_noop(expr))
+			{
+				return;
+			}
+			switch (expr->kind)
+			{
 				case ExprKind::Let:
 					emit_let_ignoring_result(expr);
 					return;
+				case ExprKind::If:
+					emit_if(expr, std::nullopt);
+					return;
+				case ExprKind::IterNext:
+					emit_iter_next(expr, std::nullopt);
+					return;
 				default:
 				{
-					uint16_t t = emit_to_any_reg(expr);
-					release_if_temp(t);
+					uint16_t temp_reg = emit_to_any_reg(expr);
+					release_if_temp(temp_reg);
 					return;
 				}
 			}
@@ -6340,53 +6359,114 @@ namespace
 			return w;
 		}
 
-		void emit_iter_next(Expr* expr, uint16_t dst)
+		void emit_branches(SourceLoc loc, uint32_t alt_label, Expr* consequent, Expr* alternate, std::optional<uint16_t> dst)
 		{
-			Compiler::OpSelection sel = selection(expr, "IterNext");
-			uint32_t l_alt = prog.next_label++;
-			uint32_t l_end = prog.next_label++;
-			std::vector<uint16_t> iter_homes;
-			for (size_t n = 0; n < expr->iter_next.names.size(); ++n)
+			if (dst)
 			{
-				uint16_t breadth = narrow_or_die<uint16_t>(db, expr->loc, expr->iter_next.slot_base + n);
-				iter_homes.push_back(alloc_reg(expr->loc));
-				current_lambda().phys_home[breadth] = iter_homes.back();
-			}
-			LirInst i = inst(sel.op);
-			i.u.iter.id = l_alt;
-			uint16_t cursor_reg = emit_to_any_reg(expr->iter_next.cursor);
-			i.u.iter.cursor = cursor_reg;
-			i.u.iter.dst0 = iter_homes[0];
-			if (iter_homes.size() == 2)
-			{
-				i.u.iter.dst1 = iter_homes[1];
-			}
-			emit(expr->loc, i);
-			release_if_temp(cursor_reg);
-			for (size_t n = 0; n < expr->iter_next.names.size(); ++n)
-			{
-				if (needs_slot(expr->iter_next.owner, expr->iter_next.slot_base + n))
+				uint32_t end_label = prog.next_label++;
+				emit_to_reg(consequent, *dst);
+				emit_label(loc, Opcode::skp, end_label);
+				emit_label(loc, Opcode::loc, alt_label);
+				if (alternate)
 				{
-					emit_box(expr->loc, iter_homes[n]);
+					emit_to_reg(alternate, *dst);
 				}
+				else
+				{
+					emit_ldi(loc, *dst, Atom{}.bits);
+				}
+				emit_label(loc, Opcode::loc, end_label);
+				return;
 			}
-			emit_to_reg(expr->iter_next.consequent, dst);
-			emit_label(expr->loc, Opcode::skp, l_end);
-			emit_label(expr->loc, Opcode::loc, l_alt);
-			if (expr->iter_next.alternate)
+
+			emit_ignoring_result(consequent);
+			if (!alternate || is_effect_noop(alternate))
 			{
-				emit_to_reg(expr->iter_next.alternate, dst);
+				emit_label(loc, Opcode::loc, alt_label);
+				return;
+			}
+
+			uint32_t end_label = prog.next_label++;
+			emit_label(loc, Opcode::skp, end_label);
+			emit_label(loc, Opcode::loc, alt_label);
+			emit_ignoring_result(alternate);
+			emit_label(loc, Opcode::loc, end_label);
+		}
+
+		void emit_if(Expr* expr, std::optional<uint16_t> dst)
+		{
+			uint32_t alt_label = prog.next_label++;
+			if (std::unordered_map<ExprId, Expr*>::iterator fused = db.branch_fusions_.find(expr->id);
+					fused != db.branch_fusions_.end())
+			{
+				Expr* comparison = fused->second;
+				Compiler::OpSelection sel = selection(comparison, "fused test");
+				LirInst instruction = inst(sel.op);
+				instruction.u.if_cmp.id = alt_label;
+				instruction.u.if_cmp.lhs = emit_to_any_reg(comparison->call.args[0]);
+				bool cmp_imm{is_iform(sel.op)};
+				if (cmp_imm)
+				{
+					instruction.u.if_cmp_imm.imm = literal_imm(comparison->call.args[1]);
+				}
+				else
+				{
+					instruction.u.if_cmp.rhs = emit_to_any_reg(comparison->call.args[1]);
+				}
+				emit(expr->loc, instruction);
+				release_if_temp(instruction.u.if_cmp.lhs);
+				if (!cmp_imm)
+				{
+					release_if_temp(instruction.u.if_cmp.rhs);
+				}
 			}
 			else
 			{
-				emit_ldi(expr->loc, dst, Atom{}.bits);
+				uint16_t test = emit_to_any_reg(expr->if_.test);
+				emit_label(expr->loc, Opcode::bn, alt_label, test);
+				release_if_temp(test);
 			}
-			emit_label(expr->loc, Opcode::loc, l_end);
-			for (size_t n = 0; n < expr->iter_next.names.size(); ++n)
+
+			emit_branches(expr->loc, alt_label, expr->if_.consequent, expr->if_.alternate, dst);
+		}
+
+		void emit_iter_next(Expr* expr, std::optional<uint16_t> dst)
+		{
+			Compiler::OpSelection sel = selection(expr, "IterNext");
+			uint32_t alt_label = prog.next_label++;
+			std::vector<uint16_t> iter_homes;
+			for (size_t idx = 0; idx < expr->iter_next.names.size(); ++idx)
+			{
+				uint16_t breadth = narrow_or_die<uint16_t>(db, expr->loc, expr->iter_next.slot_base + idx);
+				iter_homes.push_back(alloc_reg(expr->loc));
+				current_lambda().phys_home[breadth] = iter_homes.back();
+			}
+			LirInst instruction = inst(sel.op);
+			instruction.u.iter.id = alt_label;
+			uint16_t cursor_reg = emit_to_any_reg(expr->iter_next.cursor);
+			instruction.u.iter.cursor = cursor_reg;
+			instruction.u.iter.dst0 = iter_homes[0];
+			if (iter_homes.size() == 2)
+			{
+				instruction.u.iter.dst1 = iter_homes[1];
+			}
+			emit(expr->loc, instruction);
+			release_if_temp(cursor_reg);
+			for (size_t idx = 0; idx < expr->iter_next.names.size(); ++idx)
+			{
+				if (needs_slot(expr->iter_next.owner, expr->iter_next.slot_base + idx))
+				{
+					emit_box(expr->loc, iter_homes[idx]);
+				}
+			}
+
+			emit_branches(expr->loc, alt_label, expr->iter_next.consequent, expr->iter_next.alternate, dst);
+
+			for (size_t idx = 0; idx < expr->iter_next.names.size(); ++idx)
 			{
 				current_lambda().phys_home.erase(
-					narrow_or_die<uint16_t>(db, expr->loc, expr->iter_next.slot_base + n));
-				release_reg(iter_homes[n]);
+					narrow_or_die<uint16_t>(db, expr->loc, expr->iter_next.slot_base + idx));
+				release_reg(iter_homes[idx]);
 			}
 		}
 
@@ -6651,52 +6731,8 @@ namespace
 					break;
 
 				case ExprKind::If:
-				{
-					uint32_t l_alt = prog.next_label++;
-					uint32_t l_end = prog.next_label++;
-					if (auto fused = db.branch_fusions_.find(expr->id); fused != db.branch_fusions_.end())
-					{
-						Expr* cmp = fused->second;
-						Compiler::OpSelection sel = selection(cmp, "fused test");
-						LirInst i = inst(sel.op);
-						i.u.if_cmp.id = l_alt;
-						i.u.if_cmp.lhs = emit_to_any_reg(cmp->call.args[0]);
-						bool cmp_imm{is_iform(sel.op)};
-						if (cmp_imm)
-						{
-							i.u.if_cmp_imm.imm = literal_imm(cmp->call.args[1]);
-						}
-						else
-						{
-							i.u.if_cmp.rhs = emit_to_any_reg(cmp->call.args[1]);
-						}
-						emit(expr->loc, i);
-						release_if_temp(i.u.if_cmp.lhs);
-						if (!cmp_imm)
-						{
-							release_if_temp(i.u.if_cmp.rhs);
-						}
-					}
-					else
-					{
-						uint16_t test = emit_to_any_reg(expr->if_.test);
-						emit_label(expr->loc, Opcode::bn, l_alt, test);
-						release_if_temp(test);
-					}
-					emit_to_reg(expr->if_.consequent, dst);
-					emit_label(expr->loc, Opcode::skp, l_end);
-					emit_label(expr->loc, Opcode::loc, l_alt);
-					if (expr->if_.alternate)
-					{
-						emit_to_reg(expr->if_.alternate, dst);
-					}
-					else
-					{
-						emit_ldi(expr->loc, dst, Atom{}.bits);
-					}
-					emit_label(expr->loc, Opcode::loc, l_end);
+					emit_if(expr, dst);
 					break;
-				}
 
 				default:
 					JETC_DIE(db, expr->loc, "codegen: unhandled ExprKind {} (not ANF?)", expr->kind);
