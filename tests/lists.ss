@@ -171,3 +171,23 @@
 (define cyclic (list 1 2 3))
 (set-cdr! (cddr cyclic) cyclic)
 ($check (not (list? cyclic)))
+
+;; Lowered null? (eqi/beqi against empty list) in value, branch, and shadowed contexts
+(define (check-null x)
+  (list (null? x)
+        (if (null? x) 'empty 'nonempty)
+        (if (not (null? x)) 'nonempty 'empty)))
+($check (equal? '(#t empty empty) (check-null '())))
+($check (equal? '(#f nonempty nonempty) (check-null '(1))))
+($check (equal? '(#f nonempty nonempty) (check-null #f)))
+($check (equal? '(#f nonempty nonempty) (check-null 0)))
+
+(let ((null? (lambda (x) (eq? x 0))))
+  ($check (null? 0))
+  ($check (not (null? '()))))
+
+(let ((null? null?))
+  ($check (null? '()))
+  (set! null? (lambda (x) (eq? x 42)))
+  ($check (null? 42))
+  ($check (not (null? '()))))

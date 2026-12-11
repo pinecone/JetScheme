@@ -4109,6 +4109,10 @@ Compiler::PrimLowering Compiler::prim_call_lowering(Expr* call)
 	std::string_view name = proc->var_ref.name;
 	if (call->call.args.size() == 1)
 	{
+		if (name == "null?" && prim_binding_lowerable(proc, name))
+		{
+			return {PrimLowering::Kind::Unary, Opcode::eqi};
+		}
 		std::optional<Opcode> unary{unary_arith_opcode(name)};
 		if (unary && prim_binding_lowerable(proc, name))
 		{
@@ -6572,7 +6576,9 @@ namespace
 				bool cmp_imm{is_iform(cmp_op)};
 				if (cmp_imm)
 				{
-					instruction.u.if_cmp_imm.imm = literal_imm(comparison->call.args[1]);
+					instruction.u.if_cmp_imm.imm = comparison->call.args.size() == 1
+						? box(EmptyList{}).bits
+						: literal_imm(comparison->call.args[1]);
 				}
 				else
 				{
@@ -6955,7 +6961,9 @@ namespace
 							i.u.arith.lhs = emit_to_any_reg(expr->call.args[0]);
 							if (takes_imm)
 							{
-								i.u.arith_imm.imm = literal_imm(expr->call.args[1]);
+								i.u.arith_imm.imm = expr->call.args.size() == 1
+									? box(EmptyList{}).bits
+									: literal_imm(expr->call.args[1]);
 							}
 							else
 							{
