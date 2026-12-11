@@ -1657,18 +1657,49 @@ JET_ALWAYS_INLINE static Atom div_atoms(VmState& vm, Atom lhs, Atom rhs)
 	return box(Number::from_ieee(unbox<Number>(lhs) / unbox<Number>(rhs)));
 }
 
+[[noreturn]] JET_NOINLINE JET_COLD static void die_bitwise_operands(
+	VmState& vm, Atom lhs, Atom rhs, const char* op_name)
+{
+	JET_DIE_UNLESS(
+		&vm,
+		is_type<jet::Type::Number>(lhs) && is_type<jet::Type::Number>(rhs),
+		"{}: expected numbers",
+		op_name);
+	if (!std::isfinite(unbox<Number>(lhs)))
+	{
+		JET_DIE(&vm, "bitwise op requires a finite number, given {}", unbox<Number>(lhs));
+	}
+	JET_DIE(&vm, "bitwise op requires a finite number, given {}", unbox<Number>(rhs));
+}
+
+template <RhsCheck rhs_check>
+JET_ALWAYS_INLINE static void check_bitwise_operands(
+	VmState& vm, Atom lhs, Atom rhs, const char* op_name)
+{
+	bool ok{is_type<jet::Type::Number>(lhs) && std::isfinite(unbox<Number>(lhs))};
+	if constexpr (rhs_check == RhsCheck::Dynamic)
+	{
+		ok = ok && is_type<jet::Type::Number>(rhs);
+	}
+	ok = ok && std::isfinite(unbox<Number>(rhs));
+	if (!ok) [[unlikely]]
+	{
+		die_bitwise_operands(vm, lhs, rhs, op_name);
+	}
+}
+
 template <RhsCheck rhs_check = RhsCheck::Dynamic>
 JET_ALWAYS_INLINE static Atom ash_atoms(VmState& vm, Atom lhs, Atom rhs)
 {
-	check_number_operands<rhs_check>(vm, lhs, rhs, "arithmetic-shift");
-	return box(Number::trusted(arithmetic_shift_number(vm, unbox<Number>(lhs), unbox<Number>(rhs))));
+	check_bitwise_operands<rhs_check>(vm, lhs, rhs, "arithmetic-shift");
+	return box(Number::trusted(arithmetic_shift_unchecked(unbox<Number>(lhs), unbox<Number>(rhs))));
 }
 
 template <RhsCheck rhs_check = RhsCheck::Dynamic>
 JET_ALWAYS_INLINE static Atom band_atoms(VmState& vm, Atom lhs, Atom rhs)
 {
-	check_number_operands<rhs_check>(vm, lhs, rhs, "bitwise-and");
-	return box(Number::trusted(bitwise_and_number(vm, unbox<Number>(lhs), unbox<Number>(rhs))));
+	check_bitwise_operands<rhs_check>(vm, lhs, rhs, "bitwise-and");
+	return box(Number::trusted(bitwise_and_unchecked(unbox<Number>(lhs), unbox<Number>(rhs))));
 }
 
 template <RhsCheck rhs_check = RhsCheck::Dynamic>
@@ -1923,9 +1954,12 @@ JET_PRESERVE_NONE static void op_ashi_immediate(VM_OP_PARAMS)
 	OP_ashi* operands{reinterpret_cast<OP_ashi*>(pc)};
 	pc += sizeof(*operands);
 	Atom lhs{frame_regs[operands->a]};
-	JET_DIE_UNLESS(&s, is_type<jet::Type::Number>(lhs), "arithmetic-shift: expected numbers");
-	double result{arithmetic_shift_immediate<shift_left>(
-		s, unbox<Number>(lhs), static_cast<uint32_t>(operands->imm))};
+	if (!is_type<jet::Type::Number>(lhs) || !std::isfinite(unbox<Number>(lhs))) [[unlikely]]
+	{
+		die_bitwise_operands(s, lhs, Atom::from_double(0.0), "arithmetic-shift");
+	}
+	double result{arithmetic_shift_immediate_unchecked<shift_left>(
+		unbox<Number>(lhs), static_cast<uint32_t>(operands->imm))};
 	frame_regs[operands->dst] = box(Number::trusted(result));
 	DISPATCH();
 }
@@ -1950,9 +1984,12 @@ JET_PRESERVE_NONE static void op_bandi_immediate(VM_OP_PARAMS)
 	OP_bandi* operands{reinterpret_cast<OP_bandi*>(pc)};
 	pc += sizeof(*operands);
 	Atom lhs{frame_regs[operands->a]};
-	JET_DIE_UNLESS(&s, is_type<jet::Type::Number>(lhs), "bitwise-and: expected numbers");
-	double result{bitwise_and_immediate(
-		s, unbox<Number>(lhs), static_cast<int32_t>(static_cast<uint32_t>(operands->imm)))};
+	if (!is_type<jet::Type::Number>(lhs) || !std::isfinite(unbox<Number>(lhs))) [[unlikely]]
+	{
+		die_bitwise_operands(s, lhs, Atom::from_double(0.0), "bitwise-and");
+	}
+	double result{bitwise_and_immediate_unchecked(
+		unbox<Number>(lhs), static_cast<int32_t>(static_cast<uint32_t>(operands->imm)))};
 	frame_regs[operands->dst] = box(Number::trusted(result));
 	DISPATCH();
 }
@@ -2063,34 +2100,92 @@ JET_PRESERVE_NONE static void op_unboxed_float(VM_OP_PARAMS)
 	}()};
 
 	constexpr bool prepared_imm{imm_prep != ImmPrep::Dynamic};
+	constexpr bool is_bitwise{op == Opcode::ashf || op == Opcode::bandf};
+	constexpr bool check_left{!addressing.left_unboxed};
+	constexpr bool check_right{!addressing.right_unboxed && !unboxed_float_unary(op) && !addressing.imm};
 	static_assert(!prepared_imm || addressing.imm);
 	OP_unboxed_float* operands{reinterpret_cast<OP_unboxed_float*>(pc)};
 	pc += sizeof(*operands);
-	if constexpr (!addressing.left_unboxed)
-	{
-		unboxed_float_check<op>(s, frame_regs[operands->a]);
-	}
-	if constexpr (!addressing.right_unboxed && !unboxed_float_unary(op) && !addressing.imm)
-	{
-		unboxed_float_check<op>(s, frame_regs[operands->b]);
-	}
 
 	double left{unboxed_float};
 	double right{unboxed_float};
-	if constexpr (!addressing.left_unboxed)
+	if constexpr (is_bitwise)
 	{
-		left = load_float_volatile(&frame_regs[operands->a].bits);
-	}
-	if constexpr (!addressing.right_unboxed && !unboxed_float_unary(op) && !prepared_imm)
-	{
-		if constexpr (addressing.imm)
+		Atom lhs_atom{check_left ? frame_regs[operands->a] : Atom::from_double(unboxed_float)};
+		Atom rhs_atom{Atom::from_double(0.0)};
+		if constexpr (!prepared_imm)
 		{
-			uint64_t rhs_bits{operands->b};
-			right = std::bit_cast<double>(rhs_bits);
+			if constexpr (addressing.right_unboxed)
+			{
+				rhs_atom = Atom::from_double(unboxed_float);
+			}
+			else if constexpr (addressing.imm)
+			{
+				uint64_t rhs_bits{operands->b};
+				rhs_atom = Atom::from_bits(rhs_bits);
+			}
+			else
+			{
+				rhs_atom = frame_regs[operands->b];
+			}
 		}
-		else
+
+		bool ok{true};
+		if constexpr (check_left)
 		{
-			right = load_float_volatile(&frame_regs[operands->b].bits);
+			ok = ok && is_type<jet::Type::Number>(lhs_atom);
+		}
+		if constexpr (check_right)
+		{
+			ok = ok && is_type<jet::Type::Number>(rhs_atom);
+		}
+		ok = ok && std::isfinite(unbox<Number>(lhs_atom));
+		if constexpr (!prepared_imm)
+		{
+			ok = ok && std::isfinite(unbox<Number>(rhs_atom));
+		}
+		if (!ok) [[unlikely]]
+		{
+			die_bitwise_operands(s, lhs_atom, rhs_atom, unboxed_float_name(op));
+		}
+		left = unbox<Number>(lhs_atom);
+		right = unbox<Number>(rhs_atom);
+	}
+	else
+	{
+		if constexpr (check_left && check_right)
+		{
+			JET_DIE_UNLESS(
+				&s,
+				is_type<jet::Type::Number>(frame_regs[operands->a])
+					&& is_type<jet::Type::Number>(frame_regs[operands->b]),
+				"{}: expected numbers",
+				unboxed_float_name(op));
+		}
+		else if constexpr (check_left)
+		{
+			unboxed_float_check<op>(s, frame_regs[operands->a]);
+		}
+		else if constexpr (check_right)
+		{
+			unboxed_float_check<op>(s, frame_regs[operands->b]);
+		}
+
+		if constexpr (!addressing.left_unboxed)
+		{
+			left = load_float_volatile(&frame_regs[operands->a].bits);
+		}
+		if constexpr (!addressing.right_unboxed && !unboxed_float_unary(op) && !prepared_imm)
+		{
+			if constexpr (addressing.imm)
+			{
+				uint64_t rhs_bits{operands->b};
+				right = std::bit_cast<double>(rhs_bits);
+			}
+			else
+			{
+				right = load_float_volatile(&frame_regs[operands->b].bits);
+			}
 		}
 	}
 
@@ -2142,24 +2237,24 @@ JET_PRESERVE_NONE static void op_unboxed_float(VM_OP_PARAMS)
 		{
 			if constexpr (prepared_imm)
 			{
-				result = arithmetic_shift_immediate<imm_prep == ImmPrep::ShiftLeft>(
-					s, left, static_cast<uint32_t>(operands->b));
+				result = arithmetic_shift_immediate_unchecked<imm_prep == ImmPrep::ShiftLeft>(
+					left, static_cast<uint32_t>(operands->b));
 			}
 			else
 			{
-				result = arithmetic_shift_number(s, left, right);
+				result = arithmetic_shift_unchecked(left, right);
 			}
 		}
 		else if constexpr (op == Opcode::bandf)
 		{
 			if constexpr (prepared_imm)
 			{
-				result = bitwise_and_immediate(
-					s, left, static_cast<int32_t>(static_cast<uint32_t>(operands->b)));
+				result = bitwise_and_immediate_unchecked(
+					left, static_cast<int32_t>(static_cast<uint32_t>(operands->b)));
 			}
 			else
 			{
-				result = bitwise_and_number(s, left, right);
+				result = bitwise_and_unchecked(left, right);
 			}
 		}
 		else if constexpr (op == Opcode::minf)

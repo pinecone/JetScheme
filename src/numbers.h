@@ -10,16 +10,21 @@
 #include <cmath>
 #include <cstdint>
 
-JET_ALWAYS_INLINE inline int32_t to_int32(VmState& vm, double value)
+JET_ALWAYS_INLINE inline int32_t to_int32_unchecked(double value)
 {
-	JET_DIE_UNLESS(&vm, std::isfinite(value), "bitwise op requires a finite number, given {}", value);
 	return static_cast<int32_t>(static_cast<int64_t>(value));
 }
 
-template <bool shift_left>
-JET_ALWAYS_INLINE inline double arithmetic_shift_immediate(VmState& vm, double value, uint32_t count)
+JET_ALWAYS_INLINE inline int32_t to_int32(VmState& vm, double value)
 {
-	int32_t value_bits{to_int32(vm, value)};
+	JET_DIE_UNLESS(&vm, std::isfinite(value), "bitwise op requires a finite number, given {}", value);
+	return to_int32_unchecked(value);
+}
+
+template <bool shift_left>
+JET_ALWAYS_INLINE inline double arithmetic_shift_immediate_unchecked(double value, uint32_t count)
+{
+	int32_t value_bits{to_int32_unchecked(value)};
 	if constexpr (shift_left)
 	{
 		return static_cast<double>(static_cast<int32_t>(static_cast<uint32_t>(value_bits) << count));
@@ -30,10 +35,10 @@ JET_ALWAYS_INLINE inline double arithmetic_shift_immediate(VmState& vm, double v
 	}
 }
 
-JET_ALWAYS_INLINE inline double arithmetic_shift_number(VmState& vm, double value, double shift)
+JET_ALWAYS_INLINE inline double arithmetic_shift_unchecked(double value, double shift)
 {
-	int32_t value_bits{to_int32(vm, value)};
-	int32_t shift_count{to_int32(vm, shift)};
+	int32_t value_bits{to_int32_unchecked(value)};
+	int32_t shift_count{to_int32_unchecked(shift)};
 	// Unsigned negation also handles INT32_MIN without signed overflow.
 	uint32_t count_bits{static_cast<uint32_t>(shift_count)};
 	int32_t shifted{
@@ -43,14 +48,28 @@ JET_ALWAYS_INLINE inline double arithmetic_shift_number(VmState& vm, double valu
 	return static_cast<double>(shifted);
 }
 
-JET_ALWAYS_INLINE inline double bitwise_and_immediate(VmState& vm, double value, int32_t mask)
+JET_ALWAYS_INLINE inline double arithmetic_shift_number(VmState& vm, double value, double shift)
 {
-	return static_cast<double>(to_int32(vm, value) & mask);
+	JET_DIE_UNLESS(&vm, std::isfinite(value), "bitwise op requires a finite number, given {}", value);
+	JET_DIE_UNLESS(&vm, std::isfinite(shift), "bitwise op requires a finite number, given {}", shift);
+	return arithmetic_shift_unchecked(value, shift);
+}
+
+JET_ALWAYS_INLINE inline double bitwise_and_immediate_unchecked(double value, int32_t mask)
+{
+	return static_cast<double>(to_int32_unchecked(value) & mask);
+}
+
+JET_ALWAYS_INLINE inline double bitwise_and_unchecked(double lhs, double rhs)
+{
+	return static_cast<double>(to_int32_unchecked(lhs) & to_int32_unchecked(rhs));
 }
 
 JET_ALWAYS_INLINE inline double bitwise_and_number(VmState& vm, double lhs, double rhs)
 {
-	return static_cast<double>(to_int32(vm, lhs) & to_int32(vm, rhs));
+	JET_DIE_UNLESS(&vm, std::isfinite(lhs), "bitwise op requires a finite number, given {}", lhs);
+	JET_DIE_UNLESS(&vm, std::isfinite(rhs), "bitwise op requires a finite number, given {}", rhs);
+	return bitwise_and_unchecked(lhs, rhs);
 }
 
 JET_ALWAYS_INLINE inline bool as_uint64(Atom atom, uint64_t& value)
