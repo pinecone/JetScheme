@@ -1808,7 +1808,7 @@ JET_PRESERVE_NONE static void op_trunc(VM_OP_PARAMS)
 	OP_trunc* operands{reinterpret_cast<OP_trunc*>(pc)};
 	pc += sizeof(*operands);
 	Atom value{frame_regs[operands->src]};
-	type_check(s, value, jet::Type::Number);
+	type_check<jet::Type::Number>(s, value);
 	frame_regs[operands->dst] = truncate_number(value);
 	DISPATCH();
 }
@@ -1818,7 +1818,7 @@ JET_PRESERVE_NONE static void op_car(VM_OP_PARAMS)
 	OP_car* operands{reinterpret_cast<OP_car*>(pc)};
 	pc += sizeof(*operands);
 	Atom value{frame_regs[operands->src]};
-	type_check(s, value, jet::Type::Pair);
+	type_check<jet::Type::Pair>(s, value);
 	frame_regs[operands->dst] = unbox<Cons>(value)->car;
 	DISPATCH();
 }
@@ -1828,7 +1828,7 @@ JET_PRESERVE_NONE static void op_cdr(VM_OP_PARAMS)
 	OP_cdr* operands{reinterpret_cast<OP_cdr*>(pc)};
 	pc += sizeof(*operands);
 	Atom value{frame_regs[operands->src]};
-	type_check(s, value, jet::Type::Pair);
+	type_check<jet::Type::Pair>(s, value);
 	frame_regs[operands->dst] = unbox<Cons>(value)->cdr;
 	DISPATCH();
 }
@@ -1839,7 +1839,7 @@ JET_PRESERVE_NONE static void op_unary(VM_OP_PARAMS)
 	Instr* operands{reinterpret_cast<Instr*>(pc)};
 	pc += sizeof(*operands);
 	Atom value{frame_regs[operands->src]};
-	type_check(s, value, jet::Type::Number);
+	type_check<jet::Type::Number>(s, value);
 	frame_regs[operands->dst] = box(normalize(op(unbox<Number>(value))));
 	DISPATCH();
 }
@@ -2070,7 +2070,7 @@ JET_ALWAYS_INLINE static void unboxed_float_check(VmState& vm, const Atom& value
 {
 	if constexpr (unboxed_float_unary(op))
 	{
-		type_check(vm, value, jet::Type::Number);
+		type_check<jet::Type::Number>(vm, value);
 	}
 	else
 	{

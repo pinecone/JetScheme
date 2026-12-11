@@ -251,7 +251,7 @@ static bool jet_is_integer(VmState& vm, double value)
 
 static Atom jet_truncate(VmState& vm, Atom* first, Atom*)
 {
-	type_check(vm, *first, jet::Type::Number);
+	type_check<jet::Type::Number>(vm, *first);
 	return truncate_number(*first);
 }
 
@@ -2172,12 +2172,12 @@ void init_coroutines(VmState& vm)
 
 static Atom struct_ctor(VmState& vm, Atom name, Atom names_list)
 {
-	type_check(vm, name, jet::Type::Symbol);
+	type_check<jet::Type::Symbol>(vm, name);
 	std::vector<Atom> field_names;
 	for (Atom x = names_list; !is_type<jet::Type::EmptyList>(x); x = cdr(vm, x))
 	{
 		Atom field{car(vm, x)};
-		type_check(vm, field, jet::Type::Symbol);
+		type_check<jet::Type::Symbol>(vm, field);
 		field_names.push_back(field);
 	}
 	Arity arity{exactly(field_names.size())};

@@ -273,8 +273,35 @@ inline jet::Type Atom::type()
 	}
 }
 
+constexpr int type_to_tag(jet::Type type)
+{
+	switch (type)
+	{
+#define JET_TAG_CASE(name, tag, cpp_type) \
+	case jet::Type::name: \
+		return jet_tag::tag;
+	JET_IMM_TYPES(JET_TAG_CASE)
+	JET_HEAP_TYPES(JET_TAG_CASE)
+#undef JET_TAG_CASE
+		case jet::Type::Eof:
+			return jet_tag::eof_tag;
+		default:
+			return jet_tag::none;
+	}
+}
+
 template <jet::Type type>
-bool is_type(Atom atom) { return type == atom.type(); }
+bool is_type(Atom atom)
+{
+	if constexpr (type == jet::Type::Number)
+	{
+		return atom.is_number();
+	}
+	else
+	{
+		return atom.tag_is<type_to_tag(type)>();
+	}
+}
 
 inline uint16_t type_bits(Atom atom) { return static_cast<uint16_t>(atom.bits >> 48); }
 
@@ -425,9 +452,10 @@ std::string_view type_name(jet::Type type);
 
 [[noreturn]] void die_type_mismatch(VmState& vm, Atom atom, jet::Type expected_type);
 
-inline void type_check(VmState& vm, Atom atom, jet::Type expected_type)
+template <jet::Type expected_type>
+inline void type_check(VmState& vm, Atom atom)
 {
-	if (expected_type != atom.type()) [[unlikely]]
+	if (!is_type<expected_type>(atom)) [[unlikely]]
 	{
 		die_type_mismatch(vm, atom, expected_type);
 	}
@@ -460,6 +488,6 @@ decltype(auto) unbox(Atom atom)
 template <typename T>
 decltype(auto) slow_unbox(VmState& vm, Atom atom)
 {
-	type_check(vm, atom, dynamic_type<T>::id);
+	type_check<dynamic_type<T>::id>(vm, atom);
 	return BoxUnbox<T>::unbox(atom);
 }

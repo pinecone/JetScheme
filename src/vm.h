@@ -272,23 +272,6 @@ constexpr StructDestructor struct_destructor()
 	};
 }
 
-constexpr int type_to_tag(jet::Type type)
-{
-	switch (type)
-	{
-#define JET_TAG_CASE(name, tag, cpp_type) \
-	case jet::Type::name: \
-		return jet_tag::tag;
-	JET_IMM_TYPES(JET_TAG_CASE)
-	JET_HEAP_TYPES(JET_TAG_CASE)
-#undef JET_TAG_CASE
-		case jet::Type::Eof:
-			return jet_tag::eof_tag;
-		default:
-			return 0;
-	}
-}
-
 template <typename T>
 void gc_destroy(void* ptr)
 {

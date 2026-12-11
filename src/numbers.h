@@ -109,7 +109,7 @@ JET_ALWAYS_INLINE inline bool as_uint8(Atom atom, uint8_t& value)
 template <>
 inline decltype(auto) slow_unbox<uint64_t>(VmState& state, Atom atom)
 {
-	type_check(state, atom, jet::Type::Number);
+	type_check<jet::Type::Number>(state, atom);
 	uint64_t value;
 	JET_DIE_UNLESS(
 		&state,
@@ -121,7 +121,7 @@ inline decltype(auto) slow_unbox<uint64_t>(VmState& state, Atom atom)
 
 inline uint8_t as_uint8_or_die(VmState& state, Atom atom)
 {
-	type_check(state, atom, jet::Type::Number);
+	type_check<jet::Type::Number>(state, atom);
 	uint8_t value;
 	JET_DIE_UNLESS(
 		&state,
