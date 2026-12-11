@@ -69,6 +69,23 @@ static bool is_unboxed_float_imm_mode(UnboxedFloatMode mode)
 
 static void validate_numeric_immediate(VmState& vm, Opcode opcode, const Code* operands)
 {
+	static_assert(offsetof(OP_subi, imm) == offsetof(OP_addi, imm));
+	static_assert(offsetof(OP_muli, imm) == offsetof(OP_addi, imm));
+	static_assert(offsetof(OP_divi, imm) == offsetof(OP_addi, imm));
+	static_assert(offsetof(OP_ashi, imm) == offsetof(OP_addi, imm));
+	static_assert(offsetof(OP_bandi, imm) == offsetof(OP_addi, imm));
+	static_assert(offsetof(OP_mini, imm) == offsetof(OP_addi, imm));
+	static_assert(offsetof(OP_maxi, imm) == offsetof(OP_addi, imm));
+	static_assert(offsetof(OP_cmpi, imm) == offsetof(OP_addi, imm));
+	static_assert(offsetof(OP_lti, imm) == offsetof(OP_addi, imm));
+	static_assert(offsetof(OP_lei, imm) == offsetof(OP_addi, imm));
+	static_assert(offsetof(OP_gti, imm) == offsetof(OP_addi, imm));
+	static_assert(offsetof(OP_gei, imm) == offsetof(OP_addi, imm));
+	static_assert(offsetof(OP_blti, imm) == offsetof(OP_bcmpi, imm));
+	static_assert(offsetof(OP_blei, imm) == offsetof(OP_bcmpi, imm));
+	static_assert(offsetof(OP_bgti, imm) == offsetof(OP_bcmpi, imm));
+	static_assert(offsetof(OP_bgei, imm) == offsetof(OP_bcmpi, imm));
+
 	uint64_t bits{};
 	switch (opcode)
 	{
@@ -1968,7 +1985,7 @@ JET_PRESERVE_NONE static void op_binop_ri_impl(VM_OP_PARAMS)
 	DISPATCH();
 }
 
-template <bool shift_left>
+template <ShiftDir dir>
 JET_PRESERVE_NONE static void op_ashi_immediate(VM_OP_PARAMS)
 {
 	OP_ashi* operands{reinterpret_cast<OP_ashi*>(pc)};
@@ -1978,7 +1995,7 @@ JET_PRESERVE_NONE static void op_ashi_immediate(VM_OP_PARAMS)
 	{
 		die_bitwise_operands(s, lhs, Atom::from_double(0.0), "arithmetic-shift");
 	}
-	double result{arithmetic_shift_immediate_unchecked<shift_left>(
+	double result{arithmetic_shift_immediate_unchecked<dir>(
 		unbox<Number>(lhs), static_cast<uint32_t>(operands->imm))};
 	frame_regs[operands->dst] = box(Number::trusted(result));
 	DISPATCH();
@@ -1989,9 +2006,9 @@ static VmOp ashi_handler(ImmPrep direction)
 	switch (direction)
 	{
 		case ImmPrep::ShiftLeft:
-			return op_ashi_immediate<true>;
+			return op_ashi_immediate<ShiftDir::Left>;
 		case ImmPrep::ShiftRight:
-			return op_ashi_immediate<false>;
+			return op_ashi_immediate<ShiftDir::Right>;
 		case ImmPrep::Dynamic:
 			return op_binop_ri_impl<ash_atoms<RhsCheck::TrustedNumber>, OP_ashi>;
 		default:
@@ -2257,7 +2274,8 @@ JET_PRESERVE_NONE static void op_unboxed_float(VM_OP_PARAMS)
 		{
 			if constexpr (prepared_imm)
 			{
-				result = arithmetic_shift_immediate_unchecked<imm_prep == ImmPrep::ShiftLeft>(
+				constexpr ShiftDir dir{imm_prep == ImmPrep::ShiftLeft ? ShiftDir::Left : ShiftDir::Right};
+				result = arithmetic_shift_immediate_unchecked<dir>(
 					left, static_cast<uint32_t>(operands->b));
 			}
 			else

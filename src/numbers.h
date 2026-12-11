@@ -21,11 +21,17 @@ JET_ALWAYS_INLINE inline int32_t to_int32(VmState& vm, double value)
 	return to_int32_unchecked(value);
 }
 
-template <bool shift_left>
+enum class ShiftDir : uint8_t
+{
+	Left,
+	Right,
+};
+
+template <ShiftDir dir>
 JET_ALWAYS_INLINE inline double arithmetic_shift_immediate_unchecked(double value, uint32_t count)
 {
 	int32_t value_bits{to_int32_unchecked(value)};
-	if constexpr (shift_left)
+	if constexpr (dir == ShiftDir::Left)
 	{
 		return static_cast<double>(static_cast<int32_t>(static_cast<uint32_t>(value_bits) << count));
 	}

@@ -438,17 +438,17 @@ int main(int argc, char* argv[])
 
 	gen.op("bn").args(u16("src"), u32("size"));
 	gen.op("bcmp").if_cmp().args(u16("a"), u16("b"), u32("size"));
-	gen.op("bcmpi").if_cmp().args(u16("a"), u64("imm"), u32("size")).i_of("bcmp").pool_ref("imm");
+	gen.op("bcmpi").if_cmp().args(u16("a"), u64("imm"), u32("size")).i_of("bcmp");
 	gen.op("beq").if_cmp().args(u16("a"), u16("b"), u32("size"));
 	gen.op("beqi").if_cmp().args(u16("a"), u64("imm"), u32("size")).i_of("beq").pool_ref("imm");
 	gen.op("blt").if_cmp().args(u16("a"), u16("b"), u32("size"));
-	gen.op("blti").if_cmp().args(u16("a"), u64("imm"), u32("size")).i_of("blt").pool_ref("imm");
+	gen.op("blti").if_cmp().args(u16("a"), u64("imm"), u32("size")).i_of("blt");
 	gen.op("ble").if_cmp().args(u16("a"), u16("b"), u32("size"));
-	gen.op("blei").if_cmp().args(u16("a"), u64("imm"), u32("size")).i_of("ble").pool_ref("imm");
+	gen.op("blei").if_cmp().args(u16("a"), u64("imm"), u32("size")).i_of("ble");
 	gen.op("bgt").if_cmp().args(u16("a"), u16("b"), u32("size"));
-	gen.op("bgti").if_cmp().args(u16("a"), u64("imm"), u32("size")).i_of("bgt").pool_ref("imm");
+	gen.op("bgti").if_cmp().args(u16("a"), u64("imm"), u32("size")).i_of("bgt");
 	gen.op("bge").if_cmp().args(u16("a"), u16("b"), u32("size"));
-	gen.op("bgei").if_cmp().args(u16("a"), u64("imm"), u32("size")).i_of("bge").pool_ref("imm");
+	gen.op("bgei").if_cmp().args(u16("a"), u64("imm"), u32("size")).i_of("bge");
 
 	gen.op("ret").args(u16("src"));
 	gen.op("c").call_shaped().args(u16("w"), u16("callee"), u16("nargs"));

@@ -6576,6 +6576,14 @@ namespace
 			}
 		}
 
+		uint64_t call_imm(Expr* call)
+		{
+			// 1-arg `eqi`/`beqi` comes from lowering `(null? x)`.
+			return call->call.args.size() == 1
+				? box(EmptyList{}).bits
+				: literal_imm(call->call.args[1]);
+		}
+
 		void emit_branch_if_false(SourceLoc loc, Expr* expr, Expr* fused_cmp, uint32_t target_label)
 		{
 			Expr* comparison = fused_cmp;
@@ -6607,9 +6615,7 @@ namespace
 				bool cmp_imm{is_iform(cmp_op)};
 				if (cmp_imm)
 				{
-					instruction.u.if_cmp_imm.imm = comparison->call.args.size() == 1
-						? box(EmptyList{}).bits
-						: literal_imm(comparison->call.args[1]);
+					instruction.u.if_cmp_imm.imm = call_imm(comparison);
 				}
 				else
 				{
@@ -6994,9 +7000,7 @@ namespace
 							i.u.arith.lhs = emit_to_any_reg(expr->call.args[0]);
 							if (takes_imm)
 							{
-								i.u.arith_imm.imm = expr->call.args.size() == 1
-									? box(EmptyList{}).bits
-									: literal_imm(expr->call.args[1]);
+								i.u.arith_imm.imm = call_imm(expr);
 							}
 							else
 							{
