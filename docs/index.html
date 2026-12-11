@@ -9,7 +9,7 @@
 <link rel="preload" href="fonts/Manrope.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/SourceSans3.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/SourceSans3-Italic.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css?v=20">
+<link rel="stylesheet" href="style.css?v=26">
 <script src="vendor/justif/auto-classic.js" defer></script>
 </head>
 <body>
@@ -39,37 +39,122 @@
   <div class="table-wrap" role="region" aria-label="Benchmark results" tabindex="0">
     <table aria-describedby="perf-legend">
       <caption class="visually-hidden">Benchmark runtimes in milliseconds</caption>
-      <colgroup>
-        <col>
-        <col><col><col><col><col><col><col><col><col><col><col><col><col><col>
-      </colgroup>
       <thead>
-        <tr><th scope="col" rowspan="2" class="hint"><span class="visually-hidden">benchmark</span></th><th scope="colgroup" colspan="2" aria-label="JavaScriptCore interpreter, LLInt, no JIT; 0.31 times Jet's speed"><span class="speed" style="--speed:0.31" aria-hidden="true"><span class="speed-value">0.31×</span><span class="speed-bar"></span></span>LLInt</th><th scope="colgroup" colspan="2" class="grp" aria-label="Python 3.15; 0.32 times Jet's speed"><span class="speed" style="--speed:0.32" aria-hidden="true"><span class="speed-value">0.32×</span><span class="speed-bar"></span></span>python3.15</th><th scope="colgroup" colspan="2" class="grp" aria-label="Lua 5.5; 0.37 times Jet's speed"><span class="speed" style="--speed:0.37" aria-hidden="true"><span class="speed-value">0.37×</span><span class="speed-bar"></span></span>lua5.5</th><th scope="colgroup" colspan="2" class="grp" aria-label="LuaJIT, JIT off; 0.54 times Jet's speed"><span class="speed" style="--speed:0.54" aria-hidden="true"><span class="speed-value">0.54×</span><span class="speed-bar"></span></span>luajit</th><th scope="colgroup" colspan="2" class="grp" aria-label="Luau; 0.56 times Jet's speed"><span class="speed" style="--speed:0.56" aria-hidden="true"><span class="speed-value">0.56×</span><span class="speed-bar"></span></span>luau</th><th scope="colgroup" colspan="2" class="grp" aria-label="Jet; reference speed, 1 times"><span class="speed" style="--speed:1" aria-hidden="true"><span class="speed-value">1×</span><span class="speed-bar"></span></span>jet</th><th scope="colgroup" colspan="2" class="grp" aria-label="JavaScriptCore with JIT; 2.22 times Jet's speed"><span class="speed" style="--speed:2.22" aria-hidden="true"><span class="speed-value">2.22×</span><span class="speed-bar"></span></span>jsc(jit)</th></tr>
-        <tr><th scope="col" class="m5" aria-label="MacBook Air, Apple M5">🍎</th><th scope="col" aria-label="Steam Deck, AMD Zen 2">🎮</th><th scope="col" class="grp m5" aria-label="MacBook Air, Apple M5">🍎</th><th scope="col" aria-label="Steam Deck, AMD Zen 2">🎮</th><th scope="col" class="grp m5" aria-label="MacBook Air, Apple M5">🍎</th><th scope="col" aria-label="Steam Deck, AMD Zen 2">🎮</th><th scope="col" class="grp m5" aria-label="MacBook Air, Apple M5">🍎</th><th scope="col" aria-label="Steam Deck, AMD Zen 2">🎮</th><th scope="col" class="grp m5" aria-label="MacBook Air, Apple M5">🍎</th><th scope="col" aria-label="Steam Deck, AMD Zen 2">🎮</th><th scope="col" class="grp m5" aria-label="MacBook Air, Apple M5">🍎</th><th scope="col" aria-label="Steam Deck, AMD Zen 2">🎮</th><th scope="col" class="grp m5" aria-label="MacBook Air, Apple M5">🍎</th><th scope="col" aria-label="Steam Deck, AMD Zen 2">🎮</th></tr>
+        <tr>
+          <th scope="col" class="hint"><span class="visually-hidden">runtime</span></th>
+          <th scope="col" class="speed-hdr" aria-label="Relative speed compared to Jet">speed</th>
+          <th scope="col" class="total-hdr">total</th>
+          <th scope="col">astar</th>
+          <th scope="col">basic</th>
+          <th scope="col">cdjs</th>
+          <th scope="col">deltablue</th>
+          <th scope="col">havlak</th>
+          <th scope="col">json</th>
+          <th scope="col">nbody</th>
+          <th scope="col">raytrace</th>
+          <th scope="col">richards</th>
+          <th scope="col">splay</th>
+        </tr>
       </thead>
       <tbody>
-        <tr><th scope="row">astar</th><td class="m5">72</td><td>280</td><td class="grp m5">148</td><td>453</td><td class="grp m5">62</td><td>220</td><td class="grp m5">56</td><td>182</td><td class="grp m5">75</td><td>210</td><td class="grp m5">48</td><td>115</td><td class="grp m5">32</td><td>98</td></tr>
-        <tr><th scope="row">basic</th><td class="m5">572</td><td>2203</td><td class="grp m5">485</td><td>1139</td><td class="grp m5">412</td><td>1153</td><td class="grp m5">322</td><td>669</td><td class="grp m5">353</td><td>809</td><td class="grp m5">126</td><td>370</td><td class="grp m5">56</td><td>192</td></tr>
-        <tr><th scope="row">cdjs</th><td class="m5">90</td><td>305</td><td class="grp m5">160</td><td>360</td><td class="grp m5">110</td><td>335</td><td class="grp m5">105</td><td>213</td><td class="grp m5">104</td><td>222</td><td class="grp m5">42</td><td>104</td><td class="grp m5">21</td><td>51</td></tr>
-        <tr><th scope="row">deltablue</th><td class="m5">209</td><td>818</td><td class="grp m5">225</td><td>592</td><td class="grp m5">125</td><td>511</td><td class="grp m5">140</td><td>421</td><td class="grp m5">70</td><td>311</td><td class="grp m5">50</td><td>150</td><td class="grp m5">26</td><td>71</td></tr>
-        <tr><th scope="row">havlak</th><td class="m5">230</td><td>1205</td><td class="grp m5">275</td><td>829</td><td class="grp m5">322</td><td>1482</td><td class="grp m5">223</td><td>786</td><td class="grp m5">222</td><td>734</td><td class="grp m5">164</td><td>744</td><td class="grp m5">56</td><td>256</td></tr>
-        <tr><th scope="row">json</th><td class="m5">295</td><td>1141</td><td class="grp m5">149</td><td>318</td><td class="grp m5">135</td><td>398</td><td class="grp m5">113</td><td>252</td><td class="grp m5">114</td><td>345</td><td class="grp m5">58</td><td>160</td><td class="grp m5">31</td><td>108</td></tr>
-        <tr><th scope="row">nbody</th><td class="m5">373</td><td>1177</td><td class="grp m5">604</td><td>1399</td><td class="grp m5">330</td><td>899</td><td class="grp m5">191</td><td>465</td><td class="grp m5">148</td><td>382</td><td class="grp m5">128</td><td>290</td><td class="grp m5">22</td><td>59</td></tr>
-        <tr><th scope="row">raytrace</th><td class="m5">567</td><td>2408</td><td class="grp m5">508</td><td>1406</td><td class="grp m5">510</td><td>1523</td><td class="grp m5">358</td><td>858</td><td class="grp m5">277</td><td>692</td><td class="grp m5">110</td><td>406</td><td class="grp m5">38</td><td>113</td></tr>
-        <tr><th scope="row">richards</th><td class="m5">103</td><td>373</td><td class="grp m5">199</td><td>436</td><td class="grp m5">109</td><td>261</td><td class="grp m5">108</td><td>139</td><td class="grp m5">95</td><td>205</td><td class="grp m5">43</td><td>107</td><td class="grp m5">18</td><td>34</td></tr>
-        <tr><th scope="row">splay</th><td class="m5">24</td><td>93</td><td class="grp m5">40</td><td>67</td><td class="grp m5">43</td><td>138</td><td class="grp m5">27</td><td>60</td><td class="grp m5">24</td><td>68</td><td class="grp m5">17</td><td>36</td><td class="grp m5">14</td><td>32</td></tr>
+        <tr class="band">
+          <th scope="colgroup" colspan="13"><span>MacBook Air (M5)</span></th>
+        </tr>
+        <tr>
+          <th scope="row" aria-label="JavaScriptCore with JIT">jsc(jit)</th>
+          <td class="speed-cell" aria-label="2.26 times Jet's speed">2.26×</td>
+          <td class="total">314</td>
+          <td>32</td><td>56</td><td>21</td><td>26</td><td>56</td><td>31</td><td>22</td><td>38</td><td>18</td><td>14</td>
+        </tr>
+        <tr class="jet">
+          <th scope="row" aria-label="Jet">jet</th>
+          <td class="speed-cell" aria-label="Reference speed, 1 times">1.00×</td>
+          <td class="total">786</td>
+          <td>48</td><td>126</td><td>42</td><td>50</td><td>164</td><td>58</td><td>128</td><td>110</td><td>43</td><td>17</td>
+        </tr>
+        <tr>
+          <th scope="row" aria-label="Luau">luau</th>
+          <td class="speed-cell" aria-label="0.55 times Jet's speed">0.55×</td>
+          <td class="total">1482</td>
+          <td>75</td><td>353</td><td>104</td><td>70</td><td>222</td><td>114</td><td>148</td><td>277</td><td>95</td><td>24</td>
+        </tr>
+        <tr>
+          <th scope="row" aria-label="LuaJIT, JIT off">luajit</th>
+          <td class="speed-cell" aria-label="0.50 times Jet's speed">0.50×</td>
+          <td class="total">1643</td>
+          <td>56</td><td>322</td><td>105</td><td>140</td><td>223</td><td>113</td><td>191</td><td>358</td><td>108</td><td>27</td>
+        </tr>
+        <tr>
+          <th scope="row" aria-label="Lua 5.5">lua5.5</th>
+          <td class="speed-cell" aria-label="0.40 times Jet's speed">0.40×</td>
+          <td class="total">2158</td>
+          <td>62</td><td>412</td><td>110</td><td>125</td><td>322</td><td>135</td><td>330</td><td>510</td><td>109</td><td>43</td>
+        </tr>
+        <tr>
+          <th scope="row" aria-label="JavaScriptCore interpreter, LLInt, no JIT">LLInt</th>
+          <td class="speed-cell" aria-label="0.37 times Jet's speed">0.37×</td>
+          <td class="total">2535</td>
+          <td>72</td><td>572</td><td>90</td><td>209</td><td>230</td><td>295</td><td>373</td><td>567</td><td>103</td><td>24</td>
+        </tr>
+        <tr>
+          <th scope="row" aria-label="Python 3.15">python3.15</th>
+          <td class="speed-cell" aria-label="0.29 times Jet's speed">0.29×</td>
+          <td class="total">2793</td>
+          <td>148</td><td>485</td><td>160</td><td>225</td><td>275</td><td>149</td><td>604</td><td>508</td><td>199</td><td>40</td>
+        </tr>
       </tbody>
-      <tfoot>
-        <tr><th scope="row">total</th><td class="m5"><span>2535</span></td><td><span>10003</span></td><td class="grp m5"><span>2793</span></td><td><span>6999</span></td><td class="grp m5"><span>2158</span></td><td><span>6920</span></td><td class="grp m5"><span>1643</span></td><td><span>4045</span></td><td class="grp m5"><span>1482</span></td><td><span>3978</span></td><td class="grp m5"><span>786</span></td><td><span>2482</span></td><td class="grp m5"><span>314</span></td><td><span>1014</span></td></tr>
-      </tfoot>
+      <tbody>
+        <tr class="band">
+          <th scope="colgroup" colspan="13"><span>Steam Deck OG (Zen 2)</span></th>
+        </tr>
+        <tr>
+          <th scope="row" aria-label="JavaScriptCore with JIT">jsc(jit)</th>
+          <td class="speed-cell" aria-label="2.20 times Jet's speed">2.20×</td>
+          <td class="total">1014</td>
+          <td>98</td><td>192</td><td>51</td><td>71</td><td>256</td><td>108</td><td>59</td><td>113</td><td>34</td><td>32</td>
+        </tr>
+        <tr class="jet">
+          <th scope="row" aria-label="Jet">jet</th>
+          <td class="speed-cell" aria-label="Reference speed, 1 times">1.00×</td>
+          <td class="total">2482</td>
+          <td>115</td><td>370</td><td>104</td><td>150</td><td>744</td><td>160</td><td>290</td><td>406</td><td>107</td><td>36</td>
+        </tr>
+        <tr>
+          <th scope="row" aria-label="LuaJIT, JIT off">luajit</th>
+          <td class="speed-cell" aria-label="0.59 times Jet's speed">0.59×</td>
+          <td class="total">4045</td>
+          <td>182</td><td>669</td><td>213</td><td>421</td><td>786</td><td>252</td><td>465</td><td>858</td><td>139</td><td>60</td>
+        </tr>
+        <tr>
+          <th scope="row" aria-label="Luau">luau</th>
+          <td class="speed-cell" aria-label="0.56 times Jet's speed">0.56×</td>
+          <td class="total">3978</td>
+          <td>210</td><td>809</td><td>222</td><td>311</td><td>734</td><td>345</td><td>382</td><td>692</td><td>205</td><td>68</td>
+        </tr>
+        <tr>
+          <th scope="row" aria-label="Lua 5.5">lua5.5</th>
+          <td class="speed-cell" aria-label="0.35 times Jet's speed">0.35×</td>
+          <td class="total">6920</td>
+          <td>220</td><td>1153</td><td>335</td><td>511</td><td>1482</td><td>398</td><td>899</td><td>1523</td><td>261</td><td>138</td>
+        </tr>
+        <tr>
+          <th scope="row" aria-label="Python 3.15">python3.15</th>
+          <td class="speed-cell" aria-label="0.34 times Jet's speed">0.34×</td>
+          <td class="total">6999</td>
+          <td>453</td><td>1139</td><td>360</td><td>592</td><td>829</td><td>318</td><td>1399</td><td>1406</td><td>436</td><td>67</td>
+        </tr>
+        <tr>
+          <th scope="row" aria-label="JavaScriptCore interpreter, LLInt, no JIT">LLInt</th>
+          <td class="speed-cell" aria-label="0.27 times Jet's speed">0.27×</td>
+          <td class="total">10003</td>
+          <td>280</td><td>2203</td><td>305</td><td>818</td><td>1205</td><td>1141</td><td>1177</td><td>2408</td><td>373</td><td>93</td>
+        </tr>
+      </tbody>
     </table>
   </div>
   <p class="legend" id="perf-legend">
-    <span class="legend-keys">
-      <span><span class="legend-glyph">🍎</span>MacBook Air (M5)</span>
-      <span><span class="legend-glyph">🎮</span>Steam Deck OG (Zen 2)</span>
-    </span>
-    <span class="legend-credit"><span class="legend-units">ms, median of 20 runs</span><span class="legend-commit"><code>make ab-cross-bench</code> at <a class="commit" href="https://github.com/pinecone/JetScheme/commit/e18dc3a">e18dc3a<span class="ext">↗</span></a></span></span>
+    <span class="legend-units">ms, median of 20 runs · speed is geometric mean vs. jet</span>
+    <span class="legend-credit"><code>make ab-cross-bench</code> at <a class="commit" href="https://github.com/pinecone/JetScheme/commit/e18dc3a">e18dc3a<span class="ext">↗</span></a></span>
   </p>
 </section>
 
@@ -88,135 +173,6 @@
 </section>
 
 </main>
-
-<script>
-  (function () {
-    const wrap = document.querySelector(".table-wrap");
-    const table = wrap ? wrap.querySelector("table") : null;
-    const cols = table ? table.querySelectorAll("colgroup col") : null;
-    const groups = table ? [...table.querySelectorAll("thead tr:first-child th[scope=colgroup]")] : [];
-    const group_count = groups.length;
-    const jet_index = groups.findIndex((th) => th.lastChild.textContent.trim() === "jet");
-    if (!wrap || !table || !cols || !group_count || jet_index < 0 ||
-        cols.length !== 1 + groups.reduce((sum, th) => sum + th.colSpan, 0) ||
-        groups.some((th) => th.colSpan !== 2)) { return; }
-
-    let pinned = null;
-    let narrow = false;
-    let bench_w = 0;
-    let group_w = 0;
-    let settle_timer = 0;
-    let glide_id = 0;
-    let glide_from = 0;
-    let glide_to = 0;
-    let glide_start = 0;
-    let glide_ms = 0;
-
-    function fit(force) {
-      const root = parseFloat(getComputedStyle(document.documentElement).fontSize);
-      narrow = matchMedia("(max-width: 560px)").matches;
-      bench_w = (narrow ? 5 : 6) * root;
-      const group_min = (narrow ? 4.9 : 5.9) * root;
-      const view = wrap.clientWidth;
-
-      let count = Math.floor((view - bench_w) / group_min);
-      count = Math.min(group_count, Math.max(1, count));
-
-      /* the 2- and 3-column layouts are tight on phones; step the numerals down */
-      table.classList.toggle("compact", count <= 3);
-
-      group_w = (view - bench_w) / count;
-      const table_w = bench_w + group_count * group_w;
-
-      table.style.tableLayout = "fixed";
-      table.style.minWidth = "0";
-      table.style.width = table_w + "px";
-      cols[0].style.width = bench_w + "px";
-      for (let i = 1; i < cols.length; i++) { cols[i].style.width = group_w / 2 + "px"; }
-
-      const target = Math.max(0, (jet_index + 1 - count) * group_w);
-      if (!force && pinned !== null && Math.abs(wrap.scrollLeft - pinned) > 1) { return; }
-
-      pinned = target;
-      wrap.scrollLeft = target;
-    }
-
-    function nearest_stop() {
-      const max_scroll = table.scrollWidth - wrap.clientWidth;
-      const step = Math.round(wrap.scrollLeft / group_w);
-      const stop = step * group_w;
-
-      return Math.min(Math.max(stop, 0), max_scroll);
-    }
-
-    function settle() {
-      if (dragging) { return; }
-
-      const stop = nearest_stop();
-      if (Math.abs(wrap.scrollLeft - stop) < 1) { return; }
-
-      if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        wrap.scrollTo({ left: stop, behavior: "auto" });
-        return;
-      }
-
-      /* a rAF ease-out: scrollTo's smooth is a fixed short glide whose
-       velocity startles after momentum, so the settle gets its own curve
-       that starts at the gesture's exit speed instead of a jump */
-      glide_from = wrap.scrollLeft;
-      glide_start = performance.now();
-      glide_to = stop;
-      /* duration follows the distance, so a nudge is quick and a long
-         correction gets the full ease */
-      glide_ms = Math.min(600, Math.max(150, Math.abs(glide_to - glide_from) * 0.9));
-      cancelAnimationFrame(glide_id);
-      glide_id = requestAnimationFrame(glide);
-    }
-
-    function glide(now) {
-      const t = Math.min((now - glide_start) / glide_ms, 1);
-      const eased = 1 - Math.pow(1 - t, 5);
-      wrap.scrollLeft = glide_from + (glide_to - glide_from) * eased;
-      if (t < 1) { glide_id = requestAnimationFrame(glide); }
-    }
-
-    function queue_settle() {
-      clearTimeout(settle_timer);
-      settle_timer = setTimeout(settle, 120);
-    }
-
-    /* user scrolling interrupts the glide */
-    wrap.addEventListener("scroll", () => {
-      if (glide_id && Math.abs(wrap.scrollLeft - glide_to) > 1) {
-        cancelAnimationFrame(glide_id);
-        glide_id = 0;
-      }
-    }, { passive: true });
-
-    /* while a finger or the scrollbar is down, scroll pauses are part of the
-       gesture, so settle only after the gesture ends */
-    let dragging = false;
-    wrap.addEventListener("touchstart", () => { dragging = true; }, { passive: true });
-    wrap.addEventListener("touchend", () => { dragging = false; queue_settle(); }, { passive: true });
-    wrap.addEventListener("touchcancel", () => { dragging = false; }, { passive: true });
-    wrap.addEventListener("pointerdown", () => { dragging = true; });
-    addEventListener("pointerup", () => { if (dragging) { dragging = false; queue_settle(); } });
-    addEventListener("pointercancel", () => { dragging = false; });
-
-    fit(false);
-    /* scrollend fires only when a gesture, including trackpad momentum and a
-       scrollbar drag, is fully over; the debounced scroll fallback covers
-       browsers without it */
-    if ("onscrollend" in wrap) {
-      wrap.addEventListener("scrollend", settle);
-    } else {
-      wrap.addEventListener("scroll", queue_settle, { passive: true });
-    }
-    addEventListener("resize", () => { fit(false); queue_settle(); });
-    addEventListener("load", () => { fit(true); requestAnimationFrame(() => fit(true)); });
-    if (document.fonts) { document.fonts.ready.then(() => fit(false)); }
-  })();
-</script>
 
 </body>
 </html>

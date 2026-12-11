@@ -408,34 +408,23 @@ pre code a.commit .ext {
 /* Tables */
 .table-wrap {
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   margin: var(--sp-4) 0 0;
 }
 
-/* Compact tables step the numerals down one notch. */
-table.compact {
-  font-size: 0.72rem;
-}
-
 table {
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   width: 100%;
-  min-width: 38rem;
-  font-size: var(--fs-small);
+  font-size: 0.76rem;
   line-height: var(--sp-4);
   border-bottom: 1px solid var(--bg-highlight);
 }
 
 /* Table legend
    ------------------------------------------------------------------
-   Set to the table's own measure, the way a magazine sets a table
-   footnote: the left edge lines up with the first column's text and the
-   right edge with the last cell's inner edge (both are one --sp-2 cell
-   pad in from the table box), so the closing rule is bracketed by two
-   flush verticals. It sits exactly one cell-pad below that rule, which
-   makes it read as the table's last row rather than a floating note,
-   and it is set at --fs-micro, the smallest size already in the table
-   (the machine glyph row), so it joins the existing type scale instead
-   of adding a step to it. */
+   Set flush to the table's own measure like a magazine footnote, at
+   --fs-micro so it stays within the existing type scale. */
 .legend {
   display: flex;
   flex-wrap: wrap;
@@ -443,7 +432,7 @@ table {
   align-items: baseline;
   gap: var(--sp-1) var(--sp-4);
   margin: var(--sp-2) 0 0;
-  padding: 0 var(--sp-2);
+  padding: 0;
   font-size: var(--fs-micro);
   line-height: var(--sp-4);
   color: var(--fg-muted);
@@ -451,40 +440,9 @@ table {
   hyphens: none;
 }
 
-.legend-keys {
-  display: flex;
-  flex-wrap: wrap;
-}
-
-/* a key keeps its name whole and takes one line, so a wrapped key never
-   starts its line with the separator dot */
-.legend-keys > span {
-  white-space: nowrap;
-}
-
-/* typographic separators, not flex gaps: the interval between keys is
-   set in ems of the legend's own type, so it holds at any size */
-.legend-keys > span + span::before {
-  content: "\00b7";
-  color: var(--fg-gutter);
-  margin: 0 0.7em;
-}
-
-.legend-glyph {
-  margin-right: 0.4em;
-}
-
-/* the credit, dimmer than the key it trails */
 .legend-credit {
   margin-left: auto;
   color: var(--comment);
-}
-
-/* the two credit halves share a dot separator on one line */
-.legend-commit::before {
-  content: "\00b7";
-  margin: 0 0.7em;
-  color: var(--fg-gutter);
 }
 
 .legend code {
@@ -511,126 +469,119 @@ table {
 }
 
 thead th {
-  color: var(--cyan-pale);
-  font-weight: 600;
-  text-align: left;
-  padding: var(--sp-2);
+  color: var(--magenta);
+  font-family: var(--font-mono);
+  font-weight: 400;
+  text-align: right;
+  white-space: nowrap;
+  padding: var(--sp-2) 0.25rem;
   border-bottom: 1px solid var(--bg-highlight);
-  letter-spacing: 0.02em;
 }
 
-/* Row labels hold the left edge while the group columns scroll past. */
-thead tr:first-child th:first-child,
-tbody th,
-tfoot th {
+/* Runtime labels hold the left edge while benchmark columns scroll past. */
+thead th:first-child,
+tbody th {
   position: sticky;
   left: 0;
   background: var(--bg);
+  padding-left: 0;
+  z-index: 1;
 }
 
-thead tr:first-child th:first-child { z-index: 1; }
+thead th:first-child { z-index: 2; }
 
-thead th.hint {
-  color: var(--fg-muted);
-  font-weight: 400;
+thead th:last-child,
+tbody td:last-child {
+  padding-right: 0;
 }
 
-thead tr:first-child th:not(.hint) {
-  text-align: center;
-  font-family: var(--font-mono);
-  color: var(--fg-dark);
+thead th.speed-hdr,
+thead th.total-hdr {
+  font-family: var(--font-sans);
+  color: var(--cyan-pale);
+  font-weight: 600;
+  letter-spacing: 0.02em;
 }
 
-thead tr:nth-child(2) th {
-  text-align: left;
-  color: var(--fg-muted);
-  font-weight: 400;
-  font-size: 0.8em;
+thead th.total-hdr {
+  padding-right: 0.65rem;
 }
 
 tbody th,
 tbody td {
-  padding: var(--sp-2);
-  color: var(--fg-dark);
+  padding: 0.35rem 0.25rem;
+  white-space: nowrap;
 }
 
-tbody th {
-  font-family: var(--font-mono);
-  font-weight: 400;
+tbody tr:last-child > * {
+  padding-bottom: var(--sp-3);
+}
+
+tbody tr.band th {
+  position: static;
+  font-family: var(--font-sans);
+  font-size: 0.85rem;
+  font-weight: 600;
+  font-style: italic;
   text-align: left;
-  color: var(--magenta);
+  color: var(--fg);
+  padding: var(--sp-3) 0 var(--sp-1);
+  background: transparent;
 }
 
-tbody td:nth-child(n+2) {
-  font-family: var(--font-mono);
-  color: var(--green);
-  text-align: left;
-}
-
-thead tr:nth-child(2) th.m5, tbody td.m5, tfoot td.m5 { text-align: right; }
-
-/* Machine banding: the 🍎 column of each pair keeps the full --green;
-   the 🎮 column is the same green stepped down toward the background. */
-tbody td:nth-child(n+2):not(.m5),
-tfoot td:not(.m5) {
-  color: color-mix(in srgb, var(--green) 72%, var(--bg));
-}
-
-/* Relative speed lives in the table headings. Every bar rises from the
-   same baseline; Jet's 1x height is the reference for the other engines. */
-.speed {
-  position: relative;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  height: 4.7rem;
-  margin-bottom: var(--sp-2);
-}
-
-.speed-value {
-  position: absolute;
-  bottom: calc(var(--speed) * 1.5rem + var(--sp-1));
-  left: 0;
-  right: 0;
-  color: var(--fg-muted);
-  font-size: var(--fs-micro);
-  font-variant-numeric: tabular-nums;
-}
-
-.speed-bar {
-  display: block;
-  width: 1rem;
-  height: calc(var(--speed) * 1.5rem);
-  --bar-color: var(--cyan);
-  border: 1px solid var(--bar-color);
-  border-bottom: 0;
-  background: repeating-linear-gradient(135deg,
-    transparent 0 2px, var(--bar-color) 2px 3px, transparent 3px 5px);
-}
-
-thead th[aria-label^="Jet;"] .speed-bar {
-  --bar-color: var(--green);
-}
-
-tbody tr:hover td { background: rgba(122,162,247,0.04); }
-
-tfoot th, tfoot td {
-  padding: var(--sp-2);
+tbody + tbody tr.band th {
   border-top: 1px solid var(--bg-highlight);
 }
 
-tfoot td span { font-family: var(--font-mono); }
-
-tfoot th {
-  color: var(--cyan-pale);
-  font-weight: 600;
-  text-align: left;
-  letter-spacing: 0.02em;
+tbody tr.band th span {
+  position: sticky;
+  left: 0;
+  display: inline-block;
 }
 
-tfoot td {
-  color: var(--green);
+tbody tr:not(.band) th {
+  font-family: var(--font-mono);
+  font-weight: 400;
   text-align: left;
+  color: var(--fg-dark);
+  padding-left: 0.85rem;
+  padding-right: 0.45rem;
+}
+
+tbody td {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--green);
+  text-align: right;
+}
+
+tbody td.speed-cell {
+  color: var(--cyan);
+}
+
+tbody td.total {
+  padding-right: 0.65rem;
+}
+
+tbody tr.jet td {
+  background: rgba(158, 206, 106, 0.05);
+}
+
+tbody tr.jet th {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--green) 5%, var(--bg));
+}
+
+tbody tr.jet td.speed-cell {
+  color: var(--green);
+}
+
+tbody tr:not(.band):hover td {
+  background: rgba(122, 162, 247, 0.05);
+}
+
+tbody tr:not(.band):hover th {
+  background: color-mix(in srgb, var(--blue) 5%, var(--bg));
 }
 
 /* Footer */
@@ -667,20 +618,15 @@ footer {
   li::before { margin-right: var(--sp-1); }
 
 
-  /* the legend centers three rows: machines, then the measurement unit,
-     then the provenance */
-  .legend { justify-content: center; }
-  .legend-keys { justify-content: center; }
-  .legend-credit {
-    margin-left: 0;
-    display: flex;
+  .legend {
     flex-direction: column;
     align-items: center;
-    gap: var(--sp-1);
+    text-align: center;
   }
-  .legend-commit::before { content: none; }
+  .legend-credit { margin-left: 0; }
 
-  /* two engine groups must fit beside the 5rem label at 320px: cells drop one padding step */
-  thead th, tbody th, tbody td, tfoot th, tfoot td { padding: var(--sp-1); }
+  table { font-size: 0.72rem; }
+  tbody tr:not(.band) th { padding-left: 0.6rem; }
+  thead th.total-hdr, tbody td.total { padding-right: 0.55rem; }
 
 }
