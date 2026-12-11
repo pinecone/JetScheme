@@ -60,6 +60,59 @@ static VmOp prepared_float_immediate_handler(UnboxedFloatMode mode);
 static VmOp ashi_handler(ImmPrep direction);
 JET_PRESERVE_NONE static void op_bandi_immediate(VM_OP_PARAMS);
 
+static bool is_unboxed_float_imm_mode(UnboxedFloatMode mode)
+{
+	return mode == UnboxedFloatMode::StartImm
+	       || mode == UnboxedFloatMode::Imm
+	       || mode == UnboxedFloatMode::StoreImm;
+}
+
+static void validate_numeric_immediate(VmState& vm, Opcode opcode, const Code* operands)
+{
+	uint64_t bits{};
+	switch (opcode)
+	{
+		case Opcode::addi:
+		case Opcode::subi:
+		case Opcode::muli:
+		case Opcode::divi:
+		case Opcode::ashi:
+		case Opcode::bandi:
+		case Opcode::mini:
+		case Opcode::maxi:
+		case Opcode::cmpi:
+		case Opcode::lti:
+		case Opcode::lei:
+		case Opcode::gti:
+		case Opcode::gei:
+			std::memcpy(&bits, operands + offsetof(OP_addi, imm), sizeof(bits));
+			break;
+		case Opcode::bcmpi:
+		case Opcode::blti:
+		case Opcode::blei:
+		case Opcode::bgti:
+		case Opcode::bgei:
+			std::memcpy(&bits, operands + offsetof(OP_bcmpi, imm), sizeof(bits));
+			break;
+		default:
+			if (unboxed_float_kind(opcode) != UnboxedFloatKind::None)
+			{
+				const OP_unboxed_float* float_op{reinterpret_cast<const OP_unboxed_float*>(operands)};
+				if (is_unboxed_float_imm_mode(float_op->mode))
+				{
+					bits = float_op->b;
+					break;
+				}
+			}
+			return;
+	}
+	JET_DIE_UNLESS(
+		&vm,
+		is_type<jet::Type::Number>(Atom::from_bits(bits)),
+		"bytecode: immediate operand of {} is not a number",
+		opcode);
+}
+
 static bool prepare_int32_immediate(uint64_t bits, int32_t& out)
 {
 	Atom value{Atom::from_bits(bits)};
@@ -622,8 +675,11 @@ LoadedProgram load_program(VmState& vm, Code* bytecode, size_t n_bytes)
 				}
 			}
 
+			Opcode op_kind{static_cast<Opcode>(opcode)};
+			validate_numeric_immediate(vm, op_kind, code + OPCODE_SIZE);
+
 			VmOp handler{dispatch_table[opcode]};
-			if (static_cast<Opcode>(opcode) == Opcode::ashi)
+			if (op_kind == Opcode::ashi)
 			{
 				OP_ashi* operands{reinterpret_cast<OP_ashi*>(code + OPCODE_SIZE)};
 				uint32_t magnitude{};
@@ -634,7 +690,7 @@ LoadedProgram load_program(VmState& vm, Code* bytecode, size_t n_bytes)
 					handler = ashi_handler(direction);
 				}
 			}
-			else if (static_cast<Opcode>(opcode) == Opcode::bandi)
+			else if (op_kind == Opcode::bandi)
 			{
 				OP_bandi* operands{reinterpret_cast<OP_bandi*>(code + OPCODE_SIZE)};
 				int32_t mask{};
@@ -644,14 +700,12 @@ LoadedProgram load_program(VmState& vm, Code* bytecode, size_t n_bytes)
 					handler = op_bandi_immediate;
 				}
 			}
-			else if (unboxed_float_kind(static_cast<Opcode>(opcode)) != UnboxedFloatKind::None)
+			else if (unboxed_float_kind(op_kind) != UnboxedFloatKind::None)
 			{
 				OP_unboxed_float* operands{reinterpret_cast<OP_unboxed_float*>(code + OPCODE_SIZE)};
-				handler = unboxed_float_handler(static_cast<Opcode>(opcode), operands->mode);
-				bool is_imm_mode{operands->mode == UnboxedFloatMode::StartImm
-				                 || operands->mode == UnboxedFloatMode::Imm
-				                 || operands->mode == UnboxedFloatMode::StoreImm};
-				if (static_cast<Opcode>(opcode) == Opcode::ashf && is_imm_mode)
+				handler = unboxed_float_handler(op_kind, operands->mode);
+				bool is_imm_mode{is_unboxed_float_imm_mode(operands->mode)};
+				if (op_kind == Opcode::ashf && is_imm_mode)
 				{
 					uint32_t magnitude{};
 					ImmPrep direction{prepare_shift_immediate(operands->b, magnitude)};
@@ -663,7 +717,7 @@ LoadedProgram load_program(VmState& vm, Code* bytecode, size_t n_bytes)
 							: prepared_float_immediate_handler<Opcode::ashf, ImmPrep::ShiftRight>(operands->mode);
 					}
 				}
-				else if (static_cast<Opcode>(opcode) == Opcode::bandf && is_imm_mode)
+				else if (op_kind == Opcode::bandf && is_imm_mode)
 				{
 					int32_t mask{};
 					if (prepare_int32_immediate(operands->b, mask))
@@ -1552,84 +1606,89 @@ JET_PRESERVE_NONE static void op_iter_next_coro(VM_OP_PARAMS)
 static constexpr auto& op_itn1 = op_iter_impl<OP_itn1, 1>;
 static constexpr auto& op_itn2 = op_iter_impl<OP_itn2, 2>;
 
+enum class RhsCheck : uint8_t
+{
+	Dynamic,
+	TrustedNumber,
+};
+
+template <RhsCheck rhs_check>
+JET_ALWAYS_INLINE static void check_number_operands(VmState& vm, Atom lhs, Atom rhs, const char* op_name)
+{
+	if constexpr (rhs_check == RhsCheck::TrustedNumber)
+	{
+		JET_DIE_UNLESS(&vm, is_type<jet::Type::Number>(lhs), "{}: expected numbers", op_name);
+	}
+	else
+	{
+		JET_DIE_UNLESS(
+			&vm,
+			is_type<jet::Type::Number>(lhs) && is_type<jet::Type::Number>(rhs),
+			"{}: expected numbers",
+			op_name);
+	}
+}
+
+template <RhsCheck rhs_check = RhsCheck::Dynamic>
 JET_ALWAYS_INLINE static Atom sub_atoms(VmState& vm, Atom lhs, Atom rhs)
 {
-	JET_DIE_UNLESS(
-		&vm,
-		is_type<jet::Type::Number>(lhs) && is_type<jet::Type::Number>(rhs),
-		"-: expected numbers");
+	check_number_operands<rhs_check>(vm, lhs, rhs, "-");
 	return box(Number::from_sum(unbox<Number>(lhs) - unbox<Number>(rhs)));
 }
 
+template <RhsCheck rhs_check = RhsCheck::Dynamic>
 JET_ALWAYS_INLINE static Atom add_atoms(VmState& vm, Atom lhs, Atom rhs)
 {
-	JET_DIE_UNLESS(
-		&vm,
-		is_type<jet::Type::Number>(lhs) && is_type<jet::Type::Number>(rhs),
-		"+: expected numbers");
+	check_number_operands<rhs_check>(vm, lhs, rhs, "+");
 	return box(Number::from_sum(unbox<Number>(lhs) + unbox<Number>(rhs)));
 }
 
+template <RhsCheck rhs_check = RhsCheck::Dynamic>
 JET_ALWAYS_INLINE static Atom mul_atoms(VmState& vm, Atom lhs, Atom rhs)
 {
-	JET_DIE_UNLESS(
-		&vm,
-		is_type<jet::Type::Number>(lhs) && is_type<jet::Type::Number>(rhs),
-		"*: expected numbers");
+	check_number_operands<rhs_check>(vm, lhs, rhs, "*");
 	return box(Number::from_ieee(unbox<Number>(lhs) * unbox<Number>(rhs)));
 }
 
+template <RhsCheck rhs_check = RhsCheck::Dynamic>
 JET_ALWAYS_INLINE static Atom div_atoms(VmState& vm, Atom lhs, Atom rhs)
 {
-	JET_DIE_UNLESS(
-		&vm,
-		is_type<jet::Type::Number>(lhs) && is_type<jet::Type::Number>(rhs),
-		"/: expected numbers");
+	check_number_operands<rhs_check>(vm, lhs, rhs, "/");
 	return box(Number::from_ieee(unbox<Number>(lhs) / unbox<Number>(rhs)));
 }
 
+template <RhsCheck rhs_check = RhsCheck::Dynamic>
 JET_ALWAYS_INLINE static Atom ash_atoms(VmState& vm, Atom lhs, Atom rhs)
 {
-	JET_DIE_UNLESS(
-		&vm,
-		is_type<jet::Type::Number>(lhs) && is_type<jet::Type::Number>(rhs),
-		"arithmetic-shift: expected numbers");
+	check_number_operands<rhs_check>(vm, lhs, rhs, "arithmetic-shift");
 	return box(Number::trusted(arithmetic_shift_number(vm, unbox<Number>(lhs), unbox<Number>(rhs))));
 }
 
+template <RhsCheck rhs_check = RhsCheck::Dynamic>
 JET_ALWAYS_INLINE static Atom band_atoms(VmState& vm, Atom lhs, Atom rhs)
 {
-	JET_DIE_UNLESS(
-		&vm,
-		is_type<jet::Type::Number>(lhs) && is_type<jet::Type::Number>(rhs),
-		"bitwise-and: expected numbers");
+	check_number_operands<rhs_check>(vm, lhs, rhs, "bitwise-and");
 	return box(Number::trusted(bitwise_and_number(vm, unbox<Number>(lhs), unbox<Number>(rhs))));
 }
 
+template <RhsCheck rhs_check = RhsCheck::Dynamic>
 JET_ALWAYS_INLINE static Atom min_atoms(VmState& vm, Atom lhs, Atom rhs)
 {
-	JET_DIE_UNLESS(
-		&vm,
-		is_type<jet::Type::Number>(lhs) && is_type<jet::Type::Number>(rhs),
-		"min: expected numbers");
+	check_number_operands<rhs_check>(vm, lhs, rhs, "min");
 	return unbox<Number>(rhs) < unbox<Number>(lhs) ? rhs : lhs;
 }
 
+template <RhsCheck rhs_check = RhsCheck::Dynamic>
 JET_ALWAYS_INLINE static Atom max_atoms(VmState& vm, Atom lhs, Atom rhs)
 {
-	JET_DIE_UNLESS(
-		&vm,
-		is_type<jet::Type::Number>(lhs) && is_type<jet::Type::Number>(rhs),
-		"max: expected numbers");
+	check_number_operands<rhs_check>(vm, lhs, rhs, "max");
 	return unbox<Number>(lhs) < unbox<Number>(rhs) ? rhs : lhs;
 }
 
+template <RhsCheck rhs_check = RhsCheck::Dynamic>
 JET_ALWAYS_INLINE static Atom numeq_atoms(VmState& vm, Atom lhs, Atom rhs)
 {
-	JET_DIE_UNLESS(
-		&vm,
-		is_type<jet::Type::Number>(lhs) && is_type<jet::Type::Number>(rhs),
-		"=: expected numbers");
+	check_number_operands<rhs_check>(vm, lhs, rhs, "=");
 	return box(lhs.bits == rhs.bits);
 }
 
@@ -1638,39 +1697,31 @@ JET_ALWAYS_INLINE static Atom eq_atoms(VmState& vm, Atom lhs, Atom rhs)
 	return box(is_eq(lhs, rhs));
 }
 
+template <RhsCheck rhs_check = RhsCheck::Dynamic>
 JET_ALWAYS_INLINE static Atom lt_atoms(VmState& vm, Atom lhs, Atom rhs)
 {
-	JET_DIE_UNLESS(
-		&vm,
-		is_type<jet::Type::Number>(lhs) && is_type<jet::Type::Number>(rhs),
-		"<: expected numbers");
+	check_number_operands<rhs_check>(vm, lhs, rhs, "<");
 	return box(unbox<Number>(lhs) < unbox<Number>(rhs));
 }
 
+template <RhsCheck rhs_check = RhsCheck::Dynamic>
 JET_ALWAYS_INLINE static Atom le_atoms(VmState& vm, Atom lhs, Atom rhs)
 {
-	JET_DIE_UNLESS(
-		&vm,
-		is_type<jet::Type::Number>(lhs) && is_type<jet::Type::Number>(rhs),
-		"<=: expected numbers");
+	check_number_operands<rhs_check>(vm, lhs, rhs, "<=");
 	return box(unbox<Number>(lhs) <= unbox<Number>(rhs));
 }
 
+template <RhsCheck rhs_check = RhsCheck::Dynamic>
 JET_ALWAYS_INLINE static Atom gt_atoms(VmState& vm, Atom lhs, Atom rhs)
 {
-	JET_DIE_UNLESS(
-		&vm,
-		is_type<jet::Type::Number>(lhs) && is_type<jet::Type::Number>(rhs),
-		">: expected numbers");
+	check_number_operands<rhs_check>(vm, lhs, rhs, ">");
 	return box(unbox<Number>(lhs) > unbox<Number>(rhs));
 }
 
+template <RhsCheck rhs_check = RhsCheck::Dynamic>
 JET_ALWAYS_INLINE static Atom ge_atoms(VmState& vm, Atom lhs, Atom rhs)
 {
-	JET_DIE_UNLESS(
-		&vm,
-		is_type<jet::Type::Number>(lhs) && is_type<jet::Type::Number>(rhs),
-		">=: expected numbers");
+	check_number_operands<rhs_check>(vm, lhs, rhs, ">=");
 	return box(unbox<Number>(lhs) >= unbox<Number>(rhs));
 }
 
@@ -1888,7 +1939,7 @@ static VmOp ashi_handler(ImmPrep direction)
 		case ImmPrep::ShiftRight:
 			return op_ashi_immediate<false>;
 		case ImmPrep::Dynamic:
-			return op_binop_ri_impl<ash_atoms, OP_ashi>;
+			return op_binop_ri_impl<ash_atoms<RhsCheck::TrustedNumber>, OP_ashi>;
 		default:
 			JET_DIE(nullptr, "invalid shift direction {}", static_cast<uint8_t>(direction));
 	}
@@ -2019,10 +2070,9 @@ JET_PRESERVE_NONE static void op_unboxed_float(VM_OP_PARAMS)
 	{
 		unboxed_float_check<op>(s, frame_regs[operands->a]);
 	}
-	if constexpr (!addressing.right_unboxed && !unboxed_float_unary(op) && !prepared_imm)
+	if constexpr (!addressing.right_unboxed && !unboxed_float_unary(op) && !addressing.imm)
 	{
-		unboxed_float_check<op>(
-			s, addressing.imm ? Atom::from_bits(operands->b) : frame_regs[operands->b]);
+		unboxed_float_check<op>(s, frame_regs[operands->b]);
 	}
 
 	double left{unboxed_float};
@@ -2033,8 +2083,15 @@ JET_PRESERVE_NONE static void op_unboxed_float(VM_OP_PARAMS)
 	}
 	if constexpr (!addressing.right_unboxed && !unboxed_float_unary(op) && !prepared_imm)
 	{
-		Atom rhs{addressing.imm ? Atom::from_bits(operands->b) : frame_regs[operands->b]};
-		right = load_float_volatile(&rhs.bits);
+		if constexpr (addressing.imm)
+		{
+			uint64_t rhs_bits{operands->b};
+			right = std::bit_cast<double>(rhs_bits);
+		}
+		else
+		{
+			right = load_float_volatile(&frame_regs[operands->b].bits);
+		}
 	}
 
 	if constexpr (unboxed_float_kind(op) == UnboxedFloatKind::Comparison)
@@ -2287,34 +2344,34 @@ static constexpr auto& op_lef = op_unboxed_float<Opcode::lef, UnboxedFloatMode::
 static constexpr auto& op_gtf = op_unboxed_float<Opcode::gtf, UnboxedFloatMode::StoreLeft>;
 static constexpr auto& op_gef = op_unboxed_float<Opcode::gef, UnboxedFloatMode::StoreLeft>;
 
-static constexpr auto& op_add = op_binop_rr_impl<add_atoms, OP_add>;
-static constexpr auto& op_sub = op_binop_rr_impl<sub_atoms, OP_sub>;
-static constexpr auto& op_mul = op_binop_rr_impl<mul_atoms, OP_mul>;
-static constexpr auto& op_div = op_binop_rr_impl<div_atoms, OP_div>;
-static constexpr auto& op_ash = op_binop_rr_impl<ash_atoms, OP_ash>;
-static constexpr auto& op_band = op_binop_rr_impl<band_atoms, OP_band>;
-static constexpr auto& op_min = op_binop_rr_impl<min_atoms, OP_min>;
-static constexpr auto& op_max = op_binop_rr_impl<max_atoms, OP_max>;
-static constexpr auto& op_cmp = op_binop_rr_impl<numeq_atoms, OP_cmp>;
+static constexpr auto& op_add = op_binop_rr_impl<add_atoms<RhsCheck::Dynamic>, OP_add>;
+static constexpr auto& op_sub = op_binop_rr_impl<sub_atoms<RhsCheck::Dynamic>, OP_sub>;
+static constexpr auto& op_mul = op_binop_rr_impl<mul_atoms<RhsCheck::Dynamic>, OP_mul>;
+static constexpr auto& op_div = op_binop_rr_impl<div_atoms<RhsCheck::Dynamic>, OP_div>;
+static constexpr auto& op_ash = op_binop_rr_impl<ash_atoms<RhsCheck::Dynamic>, OP_ash>;
+static constexpr auto& op_band = op_binop_rr_impl<band_atoms<RhsCheck::Dynamic>, OP_band>;
+static constexpr auto& op_min = op_binop_rr_impl<min_atoms<RhsCheck::Dynamic>, OP_min>;
+static constexpr auto& op_max = op_binop_rr_impl<max_atoms<RhsCheck::Dynamic>, OP_max>;
+static constexpr auto& op_cmp = op_binop_rr_impl<numeq_atoms<RhsCheck::Dynamic>, OP_cmp>;
 static constexpr auto& op_eq = op_binop_rr_impl<eq_atoms, OP_eq>;
-static constexpr auto& op_lt = op_binop_rr_impl<lt_atoms, OP_lt>;
-static constexpr auto& op_le = op_binop_rr_impl<le_atoms, OP_le>;
-static constexpr auto& op_gt = op_binop_rr_impl<gt_atoms, OP_gt>;
-static constexpr auto& op_ge = op_binop_rr_impl<ge_atoms, OP_ge>;
-static constexpr auto& op_addi = op_binop_ri_impl<add_atoms, OP_addi>;
-static constexpr auto& op_subi = op_binop_ri_impl<sub_atoms, OP_subi>;
-static constexpr auto& op_muli = op_binop_ri_impl<mul_atoms, OP_muli>;
-static constexpr auto& op_divi = op_binop_ri_impl<div_atoms, OP_divi>;
-static constexpr auto& op_ashi = op_binop_ri_impl<ash_atoms, OP_ashi>;
-static constexpr auto& op_bandi = op_binop_ri_impl<band_atoms, OP_bandi>;
-static constexpr auto& op_mini = op_binop_ri_impl<min_atoms, OP_mini>;
-static constexpr auto& op_maxi = op_binop_ri_impl<max_atoms, OP_maxi>;
-static constexpr auto& op_cmpi = op_binop_ri_impl<numeq_atoms, OP_cmpi>;
+static constexpr auto& op_lt = op_binop_rr_impl<lt_atoms<RhsCheck::Dynamic>, OP_lt>;
+static constexpr auto& op_le = op_binop_rr_impl<le_atoms<RhsCheck::Dynamic>, OP_le>;
+static constexpr auto& op_gt = op_binop_rr_impl<gt_atoms<RhsCheck::Dynamic>, OP_gt>;
+static constexpr auto& op_ge = op_binop_rr_impl<ge_atoms<RhsCheck::Dynamic>, OP_ge>;
+static constexpr auto& op_addi = op_binop_ri_impl<add_atoms<RhsCheck::TrustedNumber>, OP_addi>;
+static constexpr auto& op_subi = op_binop_ri_impl<sub_atoms<RhsCheck::TrustedNumber>, OP_subi>;
+static constexpr auto& op_muli = op_binop_ri_impl<mul_atoms<RhsCheck::TrustedNumber>, OP_muli>;
+static constexpr auto& op_divi = op_binop_ri_impl<div_atoms<RhsCheck::TrustedNumber>, OP_divi>;
+static constexpr auto& op_ashi = op_binop_ri_impl<ash_atoms<RhsCheck::TrustedNumber>, OP_ashi>;
+static constexpr auto& op_bandi = op_binop_ri_impl<band_atoms<RhsCheck::TrustedNumber>, OP_bandi>;
+static constexpr auto& op_mini = op_binop_ri_impl<min_atoms<RhsCheck::TrustedNumber>, OP_mini>;
+static constexpr auto& op_maxi = op_binop_ri_impl<max_atoms<RhsCheck::TrustedNumber>, OP_maxi>;
+static constexpr auto& op_cmpi = op_binop_ri_impl<numeq_atoms<RhsCheck::TrustedNumber>, OP_cmpi>;
 static constexpr auto& op_eqi = op_binop_ri_impl<eq_atoms, OP_eqi>;
-static constexpr auto& op_lti = op_binop_ri_impl<lt_atoms, OP_lti>;
-static constexpr auto& op_lei = op_binop_ri_impl<le_atoms, OP_lei>;
-static constexpr auto& op_gti = op_binop_ri_impl<gt_atoms, OP_gti>;
-static constexpr auto& op_gei = op_binop_ri_impl<ge_atoms, OP_gei>;
+static constexpr auto& op_lti = op_binop_ri_impl<lt_atoms<RhsCheck::TrustedNumber>, OP_lti>;
+static constexpr auto& op_lei = op_binop_ri_impl<le_atoms<RhsCheck::TrustedNumber>, OP_lei>;
+static constexpr auto& op_gti = op_binop_ri_impl<gt_atoms<RhsCheck::TrustedNumber>, OP_gti>;
+static constexpr auto& op_gei = op_binop_ri_impl<ge_atoms<RhsCheck::TrustedNumber>, OP_gei>;
 
 enum class IfMode
 {
@@ -2350,18 +2407,18 @@ JET_PRESERVE_NONE static void op_if_impl(VM_OP_PARAMS)
 }
 
 static constexpr auto& op_bn = op_if_impl<OP_bn, nullptr, IfMode::TestRegister>;
-static constexpr auto& op_bcmp = op_if_impl<OP_bcmp, numeq_atoms, IfMode::CompareRegister>;
+static constexpr auto& op_bcmp = op_if_impl<OP_bcmp, numeq_atoms<RhsCheck::Dynamic>, IfMode::CompareRegister>;
 static constexpr auto& op_beq = op_if_impl<OP_beq, eq_atoms, IfMode::CompareRegister>;
-static constexpr auto& op_blt = op_if_impl<OP_blt, lt_atoms, IfMode::CompareRegister>;
-static constexpr auto& op_ble = op_if_impl<OP_ble, le_atoms, IfMode::CompareRegister>;
-static constexpr auto& op_bgt = op_if_impl<OP_bgt, gt_atoms, IfMode::CompareRegister>;
-static constexpr auto& op_bge = op_if_impl<OP_bge, ge_atoms, IfMode::CompareRegister>;
-static constexpr auto& op_bcmpi = op_if_impl<OP_bcmpi, numeq_atoms, IfMode::CompareConstant>;
+static constexpr auto& op_blt = op_if_impl<OP_blt, lt_atoms<RhsCheck::Dynamic>, IfMode::CompareRegister>;
+static constexpr auto& op_ble = op_if_impl<OP_ble, le_atoms<RhsCheck::Dynamic>, IfMode::CompareRegister>;
+static constexpr auto& op_bgt = op_if_impl<OP_bgt, gt_atoms<RhsCheck::Dynamic>, IfMode::CompareRegister>;
+static constexpr auto& op_bge = op_if_impl<OP_bge, ge_atoms<RhsCheck::Dynamic>, IfMode::CompareRegister>;
+static constexpr auto& op_bcmpi = op_if_impl<OP_bcmpi, numeq_atoms<RhsCheck::TrustedNumber>, IfMode::CompareConstant>;
 static constexpr auto& op_beqi = op_if_impl<OP_beqi, eq_atoms, IfMode::CompareConstant>;
-static constexpr auto& op_blti = op_if_impl<OP_blti, lt_atoms, IfMode::CompareConstant>;
-static constexpr auto& op_blei = op_if_impl<OP_blei, le_atoms, IfMode::CompareConstant>;
-static constexpr auto& op_bgti = op_if_impl<OP_bgti, gt_atoms, IfMode::CompareConstant>;
-static constexpr auto& op_bgei = op_if_impl<OP_bgei, ge_atoms, IfMode::CompareConstant>;
+static constexpr auto& op_blti = op_if_impl<OP_blti, lt_atoms<RhsCheck::TrustedNumber>, IfMode::CompareConstant>;
+static constexpr auto& op_blei = op_if_impl<OP_blei, le_atoms<RhsCheck::TrustedNumber>, IfMode::CompareConstant>;
+static constexpr auto& op_bgti = op_if_impl<OP_bgti, gt_atoms<RhsCheck::TrustedNumber>, IfMode::CompareConstant>;
+static constexpr auto& op_bgei = op_if_impl<OP_bgei, ge_atoms<RhsCheck::TrustedNumber>, IfMode::CompareConstant>;
 
 JET_PRESERVE_NONE static void op_ret(VM_OP_PARAMS)
 {
