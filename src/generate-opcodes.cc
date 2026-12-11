@@ -427,10 +427,13 @@ int main(int argc, char* argv[])
 	gen.op("lti").args(u16("dst"), u16("a"), u64("imm")).i_of("lt").fuses("blti");
 	gen.op("ltf").float_of("lt", "Comparison");
 	gen.op("le").args(u16("dst"), u16("a"), u16("b")).fuses("ble");
+	gen.op("lei").args(u16("dst"), u16("a"), u64("imm")).i_of("le").fuses("blei");
 	gen.op("lef").float_of("le", "Comparison");
 	gen.op("gt").args(u16("dst"), u16("a"), u16("b")).fuses("bgt");
+	gen.op("gti").args(u16("dst"), u16("a"), u64("imm")).i_of("gt").fuses("bgti");
 	gen.op("gtf").float_of("gt", "Comparison");
 	gen.op("ge").args(u16("dst"), u16("a"), u16("b")).fuses("bge");
+	gen.op("gei").args(u16("dst"), u16("a"), u64("imm")).i_of("ge").fuses("bgei");
 	gen.op("gef").float_of("ge", "Comparison");
 
 	gen.op("bn").args(u16("src"), u32("size"));
@@ -441,8 +444,11 @@ int main(int argc, char* argv[])
 	gen.op("blt").if_cmp().args(u16("a"), u16("b"), u32("size"));
 	gen.op("blti").if_cmp().args(u16("a"), u64("imm"), u32("size")).i_of("blt").pool_ref("imm");
 	gen.op("ble").if_cmp().args(u16("a"), u16("b"), u32("size"));
+	gen.op("blei").if_cmp().args(u16("a"), u64("imm"), u32("size")).i_of("ble").pool_ref("imm");
 	gen.op("bgt").if_cmp().args(u16("a"), u16("b"), u32("size"));
+	gen.op("bgti").if_cmp().args(u16("a"), u64("imm"), u32("size")).i_of("bgt").pool_ref("imm");
 	gen.op("bge").if_cmp().args(u16("a"), u16("b"), u32("size"));
+	gen.op("bgei").if_cmp().args(u16("a"), u64("imm"), u32("size")).i_of("bge").pool_ref("imm");
 
 	gen.op("ret").args(u16("src"));
 	gen.op("c").call_shaped().args(u16("w"), u16("callee"), u16("nargs"));

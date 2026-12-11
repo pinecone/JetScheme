@@ -2312,6 +2312,9 @@ static constexpr auto& op_maxi = op_binop_ri_impl<max_atoms, OP_maxi>;
 static constexpr auto& op_cmpi = op_binop_ri_impl<numeq_atoms, OP_cmpi>;
 static constexpr auto& op_eqi = op_binop_ri_impl<eq_atoms, OP_eqi>;
 static constexpr auto& op_lti = op_binop_ri_impl<lt_atoms, OP_lti>;
+static constexpr auto& op_lei = op_binop_ri_impl<le_atoms, OP_lei>;
+static constexpr auto& op_gti = op_binop_ri_impl<gt_atoms, OP_gti>;
+static constexpr auto& op_gei = op_binop_ri_impl<ge_atoms, OP_gei>;
 
 enum class IfMode
 {
@@ -2356,6 +2359,9 @@ static constexpr auto& op_bge = op_if_impl<OP_bge, ge_atoms, IfMode::CompareRegi
 static constexpr auto& op_bcmpi = op_if_impl<OP_bcmpi, numeq_atoms, IfMode::CompareConstant>;
 static constexpr auto& op_beqi = op_if_impl<OP_beqi, eq_atoms, IfMode::CompareConstant>;
 static constexpr auto& op_blti = op_if_impl<OP_blti, lt_atoms, IfMode::CompareConstant>;
+static constexpr auto& op_blei = op_if_impl<OP_blei, le_atoms, IfMode::CompareConstant>;
+static constexpr auto& op_bgti = op_if_impl<OP_bgti, gt_atoms, IfMode::CompareConstant>;
+static constexpr auto& op_bgei = op_if_impl<OP_bgei, ge_atoms, IfMode::CompareConstant>;
 
 JET_PRESERVE_NONE static void op_ret(VM_OP_PARAMS)
 {

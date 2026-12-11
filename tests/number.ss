@@ -334,3 +334,38 @@
   ($check (= 2 (min (begin (set! order (cons 'left order)) 2)
                     (begin (set! order (cons 'right order)) 3))))
   ($check (equal? '(right left) order)))
+
+;; Immediate comparison ops (lei/gti/gei) and fused branches (blei/bgti/bgei)
+(define (cmp-imms x)
+  (list (<= x 5) (> x 5) (>= x 5)
+        (if (<= x 5) 'le 'gt)
+        (if (> x 5) 'gt 'le)
+        (if (>= x 5) 'ge 'lt)))
+($check (equal? '(#t #f #f le le lt) (cmp-imms 4)))
+($check (equal? '(#t #f #t le le ge) (cmp-imms 5)))
+($check (equal? '(#f #t #t gt gt ge) (cmp-imms 6)))
+($check (equal? '(#f #f #f gt le lt) (cmp-imms (/ 0.0 0.0))))
+
+;; Commutative LHS-literal canonicalization
+(define (lhs-lit x)
+  (list (+ 10 x) (* 3 x) (= 5 x) (eq? 'a x) (bitwise-and 15 x)))
+($check (equal? '(15 15 #t #f 5) (lhs-lit 5)))
+($check (equal? '(#f #t) (list (= 5 6) (eq? 'a 'a))))
+
+;; Unboxed-float StoreImm comparisons (lef/gtf/gef)
+(define (cmp-imms-chained x)
+  (list (<= (+ x 1) 5) (> (* x 2) 5) (>= (- x 1) 5)))
+($check (equal? '(#t #f #f) (cmp-imms-chained 2)))
+($check (equal? '(#t #t #f) (cmp-imms-chained 4)))
+($check (equal? '(#f #t #t) (cmp-imms-chained 6)))
+($check (equal? '(#f #f #f) (cmp-imms-chained (/ 0.0 0.0))))
+
+;; Commutative LHS-literal swap in fused branch position
+(define (lhs-lit-num-branch x)
+  (if (= 5 x) 'five 'other))
+(define (lhs-lit-eq-branch x)
+  (if (eq? 'a x) 'sym-a 'other))
+($check (eq? 'five (lhs-lit-num-branch 5)))
+($check (eq? 'other (lhs-lit-num-branch 7)))
+($check (eq? 'sym-a (lhs-lit-eq-branch 'a)))
+($check (eq? 'other (lhs-lit-eq-branch 'b)))

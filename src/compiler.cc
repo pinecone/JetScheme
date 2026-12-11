@@ -4224,12 +4224,29 @@ void Compiler::select_call_op(Expr* expr, Expr* current)
 	}
 
 	// Two-arg arithmetic: rr, or imm when the rhs is a number literal (or, for
-	// eq, any literal key; non-immediates serialize as pool refs).
+	// eq, any literal key; non-immediates serialize as pool refs). Commutative
+	// ops with a literal on the left swap operands to hit the immediate form.
 	if (pl.kind == PrimLowering::Kind::Arith)
 	{
 		Opcode op = pl.op;
-		if (expr->call.args[1]->kind == ExprKind::NumberLit
-				|| (op == Opcode::eq && is_literal_key(expr->call.args[1])))
+		auto&& is_imm_arg = [&](Expr* arg) -> bool
+		{
+			return arg->kind == ExprKind::NumberLit
+					|| (op == Opcode::eq && is_literal_key(arg));
+		};
+		auto&& is_commutative = [](Opcode opcode) -> bool
+		{
+			return opcode == Opcode::add
+					|| opcode == Opcode::mul
+					|| opcode == Opcode::band
+					|| opcode == Opcode::cmp
+					|| opcode == Opcode::eq;
+		};
+		if (!is_imm_arg(expr->call.args[1]) && is_imm_arg(expr->call.args[0]) && is_commutative(op))
+		{
+			std::swap(expr->call.args[0], expr->call.args[1]);
+		}
+		if (is_imm_arg(expr->call.args[1]))
 		{
 			op = OPCODE_INFO[static_cast<size_t>(op)].i_variant;
 		}
@@ -6928,6 +6945,9 @@ namespace
 						case Opcode::cmpi:
 						case Opcode::eqi:
 						case Opcode::lti:
+						case Opcode::lei:
+						case Opcode::gti:
+						case Opcode::gei:
 						{
 							bool takes_imm{is_iform(sel.op)};
 							LirInst i = inst(sel.op);
@@ -7393,6 +7413,9 @@ namespace
 				case Opcode::cmpi: emit_binary_imm.template operator()<OP_cmpi>(); break;
 				case Opcode::eqi: emit_binary_imm.template operator()<OP_eqi>(); break;
 				case Opcode::lti: emit_binary_imm.template operator()<OP_lti>(); break;
+				case Opcode::lei: emit_binary_imm.template operator()<OP_lei>(); break;
+				case Opcode::gti: emit_binary_imm.template operator()<OP_gti>(); break;
+				case Opcode::gei: emit_binary_imm.template operator()<OP_gei>(); break;
 
 				case Opcode::addf:
 				case Opcode::subf:
@@ -7447,6 +7470,9 @@ namespace
 				case Opcode::bcmpi: emit_comparison_imm.template operator()<OP_bcmpi>(); break;
 				case Opcode::beqi: emit_comparison_imm.template operator()<OP_beqi>(); break;
 				case Opcode::blti: emit_comparison_imm.template operator()<OP_blti>(); break;
+				case Opcode::blei: emit_comparison_imm.template operator()<OP_blei>(); break;
+				case Opcode::bgti: emit_comparison_imm.template operator()<OP_bgti>(); break;
+				case Opcode::bgei: emit_comparison_imm.template operator()<OP_bgei>(); break;
 
 				case Opcode::skp:
 				{
