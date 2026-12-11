@@ -369,3 +369,32 @@
 ($check (eq? 'other (lhs-lit-num-branch 7)))
 ($check (eq? 'sym-a (lhs-lit-eq-branch 'a)))
 ($check (eq? 'other (lhs-lit-eq-branch 'b)))
+
+;; Unboxed-float chains surviving intervening loads (ldcb/ldc/ldb/ldi/mov)
+(define float-chain-global 10.0)
+(define (float-chain-ldcb a b)
+  (+ float-chain-global (* a b)))
+(set! float-chain-global 100.0)
+($check (= 112.0 (float-chain-ldcb 3.0 4.0)))
+
+(define (make-float-chain-ldc offset)
+  (lambda (a b)
+    (- offset (* a b))))
+($check (= 8.0 ((make-float-chain-ldc 20.0) 3.0 4.0)))
+
+(define (float-chain-ldi a b)
+  (- 10.0 (* a b)))
+($check (= -2.0 (float-chain-ldi 3.0 4.0)))
+
+(define (float-chain-ldb a b)
+  (let ((acc 5.0))
+    (set! acc (+ acc 1.0))
+    (- acc (* a b))))
+($check (= -6.0 (float-chain-ldb 3.0 4.0)))
+
+;; Producer must stay boxed when read by a non-arithmetic op (mov/list)
+(define (float-chain-not-consumed a b)
+  (let ((prod (* a b)))
+    (let ((copy float-chain-global))
+      (list prod copy))))
+($check (equal? '(12.0 100.0) (float-chain-not-consumed 3.0 4.0)))

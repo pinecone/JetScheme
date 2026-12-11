@@ -5494,16 +5494,17 @@ namespace
 		SourceLoc loc;
 	};
 
-	// Unboxed-float chain state: describes code.back() when a following
+	// Unboxed-float chain state: describes code[inst_idx] when a following
 	// arithmetic op may fuse it into a float chain. expr is the defining
 	// expression; binding, when present, is a single-use, non-reassigned
-	// local whose home register equals dst. Every emit clears the state, so
-	// it is valid only while code.back() is still the producer.
+	// local whose home register equals dst. Survives pure straight-line
+	// loads that neither read nor write dst; any other emit clears it.
 	struct UnboxedFloatProducer
 	{
 		Expr* expr{nullptr};
 		std::optional<uint64_t> binding;
 		uint16_t dst{};
+		size_t inst_idx{};
 		explicit operator bool() const { return expr != nullptr; }
 	};
 
@@ -5577,11 +5578,34 @@ namespace
 			return i;
 		}
 
+		static bool preserves_unboxed_float(const LirInst& instruction, uint16_t producer_dst)
+		{
+			switch (instruction.op)
+			{
+				case Opcode::ldi:
+					return instruction.u.ldi.dst != producer_dst;
+				case Opcode::ldc:
+				case Opcode::ldcb:
+					return instruction.u.load.dst != producer_dst;
+				case Opcode::ldb:
+					return instruction.u.load.dst != producer_dst
+						&& instruction.u.load.idx != producer_dst;
+				case Opcode::mov:
+					return instruction.u.mov.dst != producer_dst
+						&& instruction.u.mov.src != producer_dst;
+				default:
+					return false;
+			}
+		}
+
 		void emit(SourceLoc loc, LirInst i)
 		{
 			i.loc = loc;
 			LirLambda& lambda{current_lambda()};
-			lambda.producer = {};
+			if (lambda.producer && !preserves_unboxed_float(i, lambda.producer.dst))
+			{
+				lambda.producer = {};
+			}
 			lambda.code.push_back(i);
 		}
 
@@ -5606,16 +5630,12 @@ namespace
 			{
 				return;
 			}
-			std::vector<LirInst>& code{current_lambda().code};
-			if (code.empty())
+			LirLambda& lambda{current_lambda()};
+			if (lambda.producer
+					&& lambda.producer.inst_idx + 1 == lambda.code.size()
+					&& lambda.producer.dst == home)
 			{
-				return;
-			}
-			std::optional<Opcode> opcode{unboxed_float_opcode(code.back().op)};
-			if (opcode && unboxed_float_kind(*opcode) != UnboxedFloatKind::Comparison
-					&& code.back().u.arith.dst == home)
-			{
-				current_lambda().producer.binding = binding_key({.lambda = owner, .breadth = breadth});
+				lambda.producer.binding = binding_key({.lambda = owner, .breadth = breadth});
 			}
 		}
 
@@ -5625,7 +5645,7 @@ namespace
 			std::optional<Opcode> opcode{unboxed_float_opcode(inst.op)};
 			if (opcode && lambda.producer)
 			{
-				LirInst& previous{lambda.code.back()};
+				LirInst& previous{lambda.code[lambda.producer.inst_idx]};
 				auto&& matches = [&](size_t arg)
 				{
 					Expr* argument{expression->call.args[arg]};
@@ -5639,9 +5659,8 @@ namespace
 								 && inst.u.arith.rhs == lambda.producer.dst};
 				if (lhs || rhs)
 				{
-					// code.back() is the last instruction, so it cannot be a consumed
-					// input half (Left/Right/Imm): those are always followed by their
-					// Store* partner. Start/StartImm means it is not yet in the chain.
+					// Previous has not been consumed yet, so it is either boxed or a
+					// Store* tail of an active chain.
 					UnboxedFloatMode mode;
 					switch (previous.unboxed_float_mode)
 					{
@@ -5672,7 +5691,11 @@ namespace
 			emit(expression->loc, inst);
 			if (opcode && unboxed_float_kind(*opcode) != UnboxedFloatKind::Comparison)
 			{
-				lambda.producer = {.expr = expression, .binding = std::nullopt, .dst = inst.u.arith.dst};
+				lambda.producer = {
+					.expr = expression,
+					.binding = std::nullopt,
+					.dst = inst.u.arith.dst,
+					.inst_idx = lambda.code.size() - 1};
 			}
 		}
 
