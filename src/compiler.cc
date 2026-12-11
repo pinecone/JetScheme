@@ -4209,13 +4209,6 @@ void Compiler::select_call_op(Expr* expr, Expr* current)
 		return;
 	}
 
-	if (proc->kind != ExprKind::VarRef)
-	{
-		return;
-	}
-
-	ResolvedBinding proc_binding = binding(proc);
-
 	PrimLowering pl = prim_call_lowering(expr);
 	if (pl.kind == PrimLowering::Kind::Unary)
 	{
@@ -4242,6 +4235,13 @@ void Compiler::select_call_op(Expr* expr, Expr* current)
 		select_field_op(expr, current, expr->call.args[0], expr->call.args[1], pl.op, pl.op_imm);
 		return;
 	}
+
+	if (proc->kind != ExprKind::VarRef)
+	{
+		return;
+	}
+
+	ResolvedBinding proc_binding = binding(proc);
 
 	// Callee whose init value is this very closure and is never reassigned: the
 	// binding always holds the closure we're running, so call frame->closure
