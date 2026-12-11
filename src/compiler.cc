@@ -713,6 +713,9 @@ struct Compiler
 	};
 	std::vector<std::optional<OpSelection>> selected_ops_;
 	std::unordered_map<uint32_t, Expr*> branch_fusions_;
+	std::unordered_map<uint32_t, Expr*> control_tests_;
+	std::unordered_set<uint64_t> control_test_bindings_;
+	bool is_or_self_ref(Expr* if_expr);
 	void run_op_selection(Program& program);
 	void select_ops_in(Expr* expr, Expr* current);
 	void select_call_op(Expr* expr, Expr* current);
@@ -4289,9 +4292,94 @@ void Compiler::select_call_op(Expr* expr, Expr* current)
 	}
 }
 
+bool Compiler::is_or_self_ref(Expr* if_expr)
+{
+	if (if_expr->kind != ExprKind::If
+			|| if_expr->if_.test->kind != ExprKind::VarRef
+			|| if_expr->if_.consequent->kind != ExprKind::VarRef)
+	{
+		return false;
+	}
+	ResolvedBinding test_binding = bindings_[if_expr->if_.test->id];
+	ResolvedBinding cons_binding = bindings_[if_expr->if_.consequent->id];
+	return test_binding.lambda != nullptr
+			&& test_binding.lambda == cons_binding.lambda
+			&& test_binding.breadth == cons_binding.breadth;
+}
+
 void Compiler::collect_branch_fusion_facts(Program& program)
 {
 	branch_fusions_.clear();
+	control_tests_.clear();
+	control_test_bindings_.clear();
+
+	std::unordered_set<uint32_t> control_ifs;
+
+	auto&& mark_control_ifs = [&](Expr* expr, auto&& self) -> void
+	{
+		while (expr->kind == ExprKind::Let && !expr->let.body.empty())
+		{
+			expr = expr->let.body.back();
+		}
+		if (expr->kind == ExprKind::If)
+		{
+			control_ifs.insert(expr->id);
+			self(expr->if_.consequent, self);
+			if (expr->if_.alternate)
+			{
+				self(expr->if_.alternate, self);
+			}
+		}
+	};
+
+	auto&& collect_control_tests = [&](Expr* expr, auto&& self) -> void
+	{
+		if (expr->kind == ExprKind::Let
+				&& !expr->let.names.empty()
+				&& expr->let.body.size() == 1
+				&& expr->let.body[0]->kind == ExprKind::If)
+		{
+			uint32_t last = expr->let.names.size() - 1;
+			Expr* if_expr = expr->let.body[0];
+			if (if_expr->if_.test->kind == ExprKind::VarRef)
+			{
+				ResolvedBinding binding{.lambda = expr->let.owner, .breadth = expr->let.slot_base + last};
+				ResolvedBinding test_binding = bindings_[if_expr->if_.test->id];
+				if (test_binding.lambda == binding.lambda
+						&& test_binding.breadth == binding.breadth
+						&& !needs_slot(binding.lambda, binding.breadth))
+				{
+					uint32_t uses = binding_use_count(binding.lambda, binding.breadth);
+					bool single_control_use = (uses == 1)
+							|| (uses == 2 && control_ifs.contains(if_expr->id) && is_or_self_ref(if_expr));
+					if (single_control_use)
+					{
+						Expr* val = expr->let.vals[last];
+						Expr* terminal = val;
+						while (terminal->kind == ExprKind::Let && !terminal->let.body.empty())
+						{
+							terminal = terminal->let.body.back();
+						}
+						if (terminal->kind == ExprKind::If)
+						{
+							control_tests_[if_expr->id] = val;
+							control_test_bindings_.insert(binding_key(binding));
+							mark_control_ifs(val, mark_control_ifs);
+						}
+					}
+				}
+			}
+		}
+		walk_children(*this, expr, [&](Expr* child)
+		{
+			self(child, self);
+		});
+	};
+	for (Expr* form : program.forms)
+	{
+		collect_control_tests(form, collect_control_tests);
+	}
+
 	struct Candidate
 	{
 		Expr* producer;
@@ -4317,6 +4405,10 @@ void Compiler::collect_branch_fusion_facts(Program& program)
 				if (value->kind == ExprKind::Call)
 				{
 					ResolvedBinding binding{.lambda = expr->let.owner, .breadth = expr->let.slot_base + i};
+					if (needs_slot(binding.lambda, binding.breadth))
+					{
+						continue;
+					}
 					uint32_t uses = binding_use_count(binding.lambda, binding.breadth);
 					candidates.emplace(binding_key(binding), Candidate{value, nullptr, uses});
 				}
@@ -4361,7 +4453,16 @@ void Compiler::collect_branch_fusion_facts(Program& program)
 	}
 	for (const std::pair<const uint64_t, Candidate>& entry : candidates)
 	{
-		if (const Candidate& candidate = entry.second; candidate.uses == 1 && candidate.branch)
+		const Candidate& candidate = entry.second;
+		if (!candidate.branch)
+		{
+			continue;
+		}
+		bool single_use = (candidate.uses == 1)
+				|| (candidate.uses == 2
+						&& control_ifs.contains(candidate.branch->id)
+						&& is_or_self_ref(candidate.branch));
+		if (single_use)
 		{
 			branch_fusions_[candidate.branch->id] = candidate.producer;
 		}
@@ -6093,6 +6194,10 @@ namespace
 			for (uint32_t i = 0; i < count; ++i)
 			{
 				uint16_t breadth = narrow_or_die<uint16_t>(db, expr->loc, sb + i);
+				if (db.control_test_bindings_.contains(binding_key({expr->let.owner, breadth})))
+				{
+					continue;
+				}
 				Expr* val = expr->let.vals[i];
 				if (needs_slot(expr->let.owner, breadth))
 				{
@@ -6393,18 +6498,57 @@ namespace
 			emit_label(loc, Opcode::loc, end_label);
 		}
 
-		void emit_if(Expr* expr, std::optional<uint16_t> dst)
+		static bool is_known_false(Expr* expr)
 		{
-			uint32_t alt_label = prog.next_label++;
-			if (std::unordered_map<ExprId, Expr*>::iterator fused = db.branch_fusions_.find(expr->id);
-					fused != db.branch_fusions_.end())
+			return expr->kind == ExprKind::BooleanLit && !expr->boolean_lit.value;
+		}
+
+		static bool is_known_truthy(Expr* expr)
+		{
+			switch (expr->kind)
 			{
-				Expr* comparison = fused->second;
-				Compiler::OpSelection sel = selection(comparison, "fused test");
-				LirInst instruction = inst(sel.op);
-				instruction.u.if_cmp.id = alt_label;
+				case ExprKind::BooleanLit:
+					return expr->boolean_lit.value;
+				case ExprKind::NumberLit:
+				case ExprKind::StringLit:
+				case ExprKind::CharacterLit:
+				case ExprKind::SymbolLit:
+				case ExprKind::UnknownLit:
+					return true;
+				default:
+					return false;
+			}
+		}
+
+		void emit_branch_if_false(SourceLoc loc, Expr* expr, Expr* fused_cmp, uint32_t target_label)
+		{
+			Expr* comparison = fused_cmp;
+			Opcode cmp_op = Opcode::bn;
+			if (comparison)
+			{
+				cmp_op = selection(comparison, "fused test").op;
+			}
+			else if (expr->kind == ExprKind::Call)
+			{
+				Opcode call_op = selection(expr, "Call").op;
+				if (is_if_cmp(call_op))
+				{
+					comparison = expr;
+					cmp_op = call_op;
+				}
+				else if (std::optional<Opcode> fused = OPCODE_INFO[static_cast<size_t>(call_op)].branch_fusion; fused)
+				{
+					comparison = expr;
+					cmp_op = *fused;
+				}
+			}
+
+			if (comparison)
+			{
+				LirInst instruction = inst(cmp_op);
+				instruction.u.if_cmp.id = target_label;
 				instruction.u.if_cmp.lhs = emit_to_any_reg(comparison->call.args[0]);
-				bool cmp_imm{is_iform(sel.op)};
+				bool cmp_imm{is_iform(cmp_op)};
 				if (cmp_imm)
 				{
 					instruction.u.if_cmp_imm.imm = literal_imm(comparison->call.args[1]);
@@ -6413,20 +6557,153 @@ namespace
 				{
 					instruction.u.if_cmp.rhs = emit_to_any_reg(comparison->call.args[1]);
 				}
-				emit(expr->loc, instruction);
+				emit(loc, instruction);
 				release_if_temp(instruction.u.if_cmp.lhs);
 				if (!cmp_imm)
 				{
 					release_if_temp(instruction.u.if_cmp.rhs);
 				}
-			}
-			else
-			{
-				uint16_t test = emit_to_any_reg(expr->if_.test);
-				emit_label(expr->loc, Opcode::bn, alt_label, test);
-				release_if_temp(test);
+				return;
 			}
 
+			uint16_t test_reg = emit_to_any_reg(expr);
+			emit_label(loc, Opcode::bn, target_label, test_reg);
+			release_if_temp(test_reg);
+		}
+
+		void emit_if_test(Expr* if_expr, uint32_t true_label, uint32_t false_label, bool fall_through_true)
+		{
+			if (std::unordered_map<ExprId, Expr*>::iterator control = db.control_tests_.find(if_expr->id);
+					control != db.control_tests_.end())
+			{
+				emit_test(control->second, true_label, false_label, fall_through_true);
+				return;
+			}
+
+			if (std::unordered_map<ExprId, Expr*>::iterator fused = db.branch_fusions_.find(if_expr->id);
+					fused != db.branch_fusions_.end())
+			{
+				emit_branch_if_false(if_expr->loc, if_expr->if_.test, fused->second, false_label);
+				if (!fall_through_true)
+				{
+					emit_label(if_expr->loc, Opcode::skp, true_label);
+				}
+				return;
+			}
+
+			emit_test(if_expr->if_.test, true_label, false_label, fall_through_true);
+		}
+
+		void emit_test_or_truthy(
+			SourceLoc loc, Expr* expr, uint32_t true_label, uint32_t false_label, bool fall_through_true)
+		{
+			if (expr)
+			{
+				emit_test(expr, true_label, false_label, fall_through_true);
+			}
+			else if (!fall_through_true)
+			{
+				emit_label(loc, Opcode::skp, true_label);
+			}
+		}
+
+		void emit_test(Expr* expr, uint32_t true_label, uint32_t false_label, bool fall_through_true)
+		{
+			if (is_known_false(expr))
+			{
+				if (fall_through_true)
+				{
+					emit_label(expr->loc, Opcode::skp, false_label);
+				}
+				return;
+			}
+			if (is_known_truthy(expr))
+			{
+				if (!fall_through_true)
+				{
+					emit_label(expr->loc, Opcode::skp, true_label);
+				}
+				return;
+			}
+
+			if (expr->kind == ExprKind::Let)
+			{
+				std::vector<uint16_t> owned;
+				emit_let_bindings(expr, owned);
+				uint32_t form_count = expr->let.body.size();
+				if (form_count == 0)
+				{
+					emit_test_or_truthy(expr->loc, nullptr, true_label, false_label, fall_through_true);
+				}
+				else
+				{
+					for (uint32_t idx = 0; idx + 1 < form_count; ++idx)
+					{
+						emit_ignoring_result(expr->let.body[idx]);
+					}
+					emit_test(expr->let.body[form_count - 1], true_label, false_label, fall_through_true);
+				}
+				release_let_homes(owned);
+				return;
+			}
+
+			if (expr->kind == ExprKind::If)
+			{
+				Expr* consequent = expr->if_.consequent;
+				Expr* alternate = expr->if_.alternate;
+				bool or_self_ref = db.is_or_self_ref(expr);
+
+				bool cons_is_true = or_self_ref || is_known_truthy(consequent);
+				bool cons_is_false = !or_self_ref && is_known_false(consequent);
+				bool alt_is_true = (alternate == nullptr) || is_known_truthy(alternate);
+				bool alt_is_false = (alternate != nullptr) && is_known_false(alternate);
+
+				if (cons_is_false && alt_is_true)
+				{
+					emit_if_test(expr, false_label, true_label, !fall_through_true);
+					return;
+				}
+				if (alt_is_false)
+				{
+					uint32_t cons_label = prog.next_label++;
+					emit_if_test(expr, cons_label, false_label, true);
+					emit_label(expr->loc, Opcode::loc, cons_label);
+					emit_test(consequent, true_label, false_label, fall_through_true);
+					return;
+				}
+				if (cons_is_true)
+				{
+					uint32_t alt_label = prog.next_label++;
+					emit_if_test(expr, true_label, alt_label, false);
+					emit_label(expr->loc, Opcode::loc, alt_label);
+					emit_test_or_truthy(expr->loc, alternate, true_label, false_label, fall_through_true);
+					return;
+				}
+
+				uint32_t cons_label = prog.next_label++;
+				uint32_t alt_label = prog.next_label++;
+				emit_if_test(expr, cons_label, alt_label, true);
+				emit_label(expr->loc, Opcode::loc, cons_label);
+				emit_test(consequent, true_label, false_label, true);
+				emit_label(expr->loc, Opcode::skp, true_label);
+				emit_label(expr->loc, Opcode::loc, alt_label);
+				emit_test_or_truthy(expr->loc, alternate, true_label, false_label, fall_through_true);
+				return;
+			}
+
+			emit_branch_if_false(expr->loc, expr, nullptr, false_label);
+			if (!fall_through_true)
+			{
+				emit_label(expr->loc, Opcode::skp, true_label);
+			}
+		}
+
+		void emit_if(Expr* expr, std::optional<uint16_t> dst)
+		{
+			uint32_t true_label = prog.next_label++;
+			uint32_t alt_label = prog.next_label++;
+			emit_if_test(expr, true_label, alt_label, true);
+			emit_label(expr->loc, Opcode::loc, true_label);
 			emit_branches(expr->loc, alt_label, expr->if_.consequent, expr->if_.alternate, dst);
 		}
 
