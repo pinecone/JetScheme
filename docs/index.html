@@ -9,7 +9,7 @@
 <link rel="preload" href="fonts/Manrope.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/SourceSans3.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/SourceSans3-Italic.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css?v=26">
+<link rel="stylesheet" href="style.css?v=29">
 <script src="vendor/justif/auto-classic.js" defer></script>
 </head>
 <body>
@@ -43,7 +43,7 @@
         <tr>
           <th scope="col" class="hint"><span class="visually-hidden">runtime</span></th>
           <th scope="col" class="speed-hdr" aria-label="Relative speed compared to Jet">speed</th>
-          <th scope="col" class="total-hdr">total</th>
+          <th scope="col" class="total-hdr">total<span class="narrow-unit"> (ms)</span></th>
           <th scope="col">astar</th>
           <th scope="col">basic</th>
           <th scope="col">cdjs</th>
@@ -153,7 +153,7 @@
     </table>
   </div>
   <p class="legend" id="perf-legend">
-    <span class="legend-units">ms, median of 20 runs · speed is geometric mean vs. jet</span>
+    <span class="legend-units"><span class="wide-note">ms, median of 20 runs · speed is geometric mean vs. jet</span><span class="narrow-note">Total across 10 benchmarks (astar, basic, cdjs, deltablue, havlak, json, nbody, raytrace, richards, splay), median of 20 runs · speed is geometric mean vs. jet</span></span>
     <span class="legend-credit"><code>make ab-cross-bench</code> at <a class="commit" href="https://github.com/pinecone/JetScheme/commit/e18dc3a">e18dc3a<span class="ext">↗</span></a></span>
   </p>
 </section>

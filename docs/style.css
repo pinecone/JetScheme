@@ -595,6 +595,42 @@ footer {
   text-align: center;
 }
 
+.narrow-unit,
+.narrow-note {
+  display: none;
+}
+
+/* Landscape phones and portrait tablets: step the 13-column spread down
+   one notch so it fits cleanly without horizontal scroll. */
+@media (max-width: 860px) and (min-width: 761px) {
+  table { font-size: 0.72rem; }
+  thead th,
+  tbody td { padding-inline: 0.2rem; }
+  tbody tr:not(.band) th { padding-left: 0.65rem; padding-right: 0.35rem; }
+  thead th.total-hdr,
+  tbody td.total { padding-right: 0.5rem; }
+}
+
+/* Below the full spread width, drop the 10 per-benchmark columns and
+   set the table as a clean 3-column summary (runtime, speed, total). */
+@media (max-width: 760px) {
+  table { font-size: var(--fs-small); }
+  thead th:nth-child(n+4),
+  tbody td:nth-child(n+4) { display: none; }
+  thead th:first-child { width: 100%; }
+  thead th.speed-hdr,
+  tbody td.speed-cell { padding-left: var(--sp-4); padding-right: 0; }
+  thead th.total-hdr,
+  tbody td.total { padding-left: var(--sp-5); padding-right: 0; }
+  .narrow-unit {
+    display: inline;
+    font-weight: 400;
+    color: var(--fg-muted);
+  }
+  .wide-note { display: none; }
+  .narrow-note { display: inline; }
+}
+
 @media (max-width: 800px) {
   .masthead {
     grid-template-columns: 1fr;
@@ -620,13 +656,11 @@ footer {
 
   .legend {
     flex-direction: column;
-    align-items: center;
-    text-align: center;
+    align-items: flex-start;
+    text-align: left;
   }
   .legend-credit { margin-left: 0; }
 
-  table { font-size: 0.72rem; }
   tbody tr:not(.band) th { padding-left: 0.6rem; }
-  thead th.total-hdr, tbody td.total { padding-right: 0.55rem; }
 
 }
