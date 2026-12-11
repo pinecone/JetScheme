@@ -1813,6 +1813,26 @@ JET_PRESERVE_NONE static void op_trunc(VM_OP_PARAMS)
 	DISPATCH();
 }
 
+JET_PRESERVE_NONE static void op_car(VM_OP_PARAMS)
+{
+	OP_car* operands{reinterpret_cast<OP_car*>(pc)};
+	pc += sizeof(*operands);
+	Atom value{frame_regs[operands->src]};
+	type_check(s, value, jet::Type::Pair);
+	frame_regs[operands->dst] = unbox<Cons>(value)->car;
+	DISPATCH();
+}
+
+JET_PRESERVE_NONE static void op_cdr(VM_OP_PARAMS)
+{
+	OP_cdr* operands{reinterpret_cast<OP_cdr*>(pc)};
+	pc += sizeof(*operands);
+	Atom value{frame_regs[operands->src]};
+	type_check(s, value, jet::Type::Pair);
+	frame_regs[operands->dst] = unbox<Cons>(value)->cdr;
+	DISPATCH();
+}
+
 template <double (*op)(double), typename Instr, auto normalize = Number::from_ieee>
 JET_PRESERVE_NONE static void op_unary(VM_OP_PARAMS)
 {

@@ -4113,6 +4113,14 @@ Compiler::PrimLowering Compiler::prim_call_lowering(Expr* call)
 		{
 			return {PrimLowering::Kind::Unary, Opcode::eqi};
 		}
+		if (name == "car" && prim_binding_lowerable(proc, name))
+		{
+			return {PrimLowering::Kind::Unary, Opcode::car};
+		}
+		if (name == "cdr" && prim_binding_lowerable(proc, name))
+		{
+			return {PrimLowering::Kind::Unary, Opcode::cdr};
+		}
 		std::optional<Opcode> unary{unary_arith_opcode(name)};
 		if (unary && prim_binding_lowerable(proc, name))
 		{
@@ -6936,6 +6944,8 @@ namespace
 					switch (sel.op)
 					{
 						case Opcode::trunc:
+						case Opcode::car:
+						case Opcode::cdr:
 						case Opcode::sqrt:
 						case Opcode::sqr:
 						case Opcode::floor:
@@ -7352,6 +7362,8 @@ namespace
 					break;
 
 				case Opcode::trunc: emit_unary.template operator()<OP_trunc>(); break;
+				case Opcode::car: emit_unary.template operator()<OP_car>(); break;
+				case Opcode::cdr: emit_unary.template operator()<OP_cdr>(); break;
 				case Opcode::sqrt: emit_unary.template operator()<OP_sqrt>(); break;
 				case Opcode::sqr: emit_unary.template operator()<OP_sqr>(); break;
 				case Opcode::floor: emit_unary.template operator()<OP_floor>(); break;

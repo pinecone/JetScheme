@@ -534,6 +534,9 @@ int main(int argc, char* argv[])
 	gen.op("bandi").args(u16("dst"), u16("a"), u64("imm")).i_of("band");
 	gen.op("bandf").float_of("band", "Binary");
 
+	gen.op("car").args(u16("dst"), u16("src"));
+	gen.op("cdr").args(u16("dst"), u16("src"));
+
 	gen.expand_replicas();
 	gen.fixup();
 

@@ -191,3 +191,25 @@
   (set! null? (lambda (x) (eq? x 42)))
   ($check (null? 42))
   ($check (not (null? '()))))
+
+;; Lowered car/cdr opcodes in normal, nested, shadowed, and mutated contexts
+(define (sum-list xs)
+  (let loop ((rest xs) (acc 0))
+    (if (null? rest)
+        acc
+        (loop (cdr rest) (+ acc (car rest))))))
+($check (= 15 (sum-list '(1 2 3 4 5))))
+($check (= 20 (car (cdr '(10 20 30)))))
+
+(let ((car (lambda (x) (+ x 1)))
+      (cdr (lambda (x) (+ x 2))))
+  ($check (= 6 (car 5)))
+  ($check (= 7 (cdr 5))))
+
+(let ((car car) (cdr cdr))
+  ($check (= 1 (car '(1 . 2))))
+  ($check (= 2 (cdr '(1 . 2))))
+  (set! car (lambda (x) 99))
+  (set! cdr (lambda (x) 88))
+  ($check (= 99 (car '(1 . 2))))
+  ($check (= 88 (cdr '(1 . 2)))))
