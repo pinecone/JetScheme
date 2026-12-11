@@ -3921,6 +3921,10 @@ namespace
 		{
 			return Opcode::ash;
 		}
+		if (name == "bitwise-and")
+		{
+			return Opcode::band;
+		}
 		if (name == "min")
 		{
 			return Opcode::min;
@@ -6904,6 +6908,7 @@ namespace
 						case Opcode::mul:
 						case Opcode::div:
 						case Opcode::ash:
+						case Opcode::band:
 						case Opcode::min:
 						case Opcode::max:
 						case Opcode::cmp:
@@ -6917,6 +6922,7 @@ namespace
 						case Opcode::muli:
 						case Opcode::divi:
 						case Opcode::ashi:
+						case Opcode::bandi:
 						case Opcode::mini:
 						case Opcode::maxi:
 						case Opcode::cmpi:
@@ -7367,6 +7373,7 @@ namespace
 				case Opcode::mul: emit_binary.template operator()<OP_mul>(); break;
 				case Opcode::div: emit_binary.template operator()<OP_div>(); break;
 				case Opcode::ash: emit_binary.template operator()<OP_ash>(); break;
+				case Opcode::band: emit_binary.template operator()<OP_band>(); break;
 				case Opcode::min: emit_binary.template operator()<OP_min>(); break;
 				case Opcode::max: emit_binary.template operator()<OP_max>(); break;
 				case Opcode::cmp: emit_binary.template operator()<OP_cmp>(); break;
@@ -7380,6 +7387,7 @@ namespace
 				case Opcode::muli: emit_binary_imm.template operator()<OP_muli>(); break;
 				case Opcode::divi: emit_binary_imm.template operator()<OP_divi>(); break;
 				case Opcode::ashi: emit_binary_imm.template operator()<OP_ashi>(); break;
+				case Opcode::bandi: emit_binary_imm.template operator()<OP_bandi>(); break;
 				case Opcode::mini: emit_binary_imm.template operator()<OP_mini>(); break;
 				case Opcode::maxi: emit_binary_imm.template operator()<OP_maxi>(); break;
 				case Opcode::cmpi: emit_binary_imm.template operator()<OP_cmpi>(); break;
@@ -7391,6 +7399,7 @@ namespace
 				case Opcode::mulf:
 				case Opcode::divf:
 				case Opcode::ashf:
+				case Opcode::bandf:
 				case Opcode::minf:
 				case Opcode::maxf:
 				case Opcode::truncf:

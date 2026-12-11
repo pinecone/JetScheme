@@ -185,7 +185,7 @@ struct BitAnd
 {
 	T operator()(VmState& vm, T lhs, T rhs)
 	{
-		return static_cast<T>(to_int32(vm, lhs) & to_int32(vm, rhs));
+		return static_cast<T>(bitwise_and_number(vm, lhs, rhs));
 	}
 };
 

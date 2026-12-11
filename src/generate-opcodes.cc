@@ -524,6 +524,10 @@ int main(int argc, char* argv[])
 	gen.op("ashi").args(u16("dst"), u16("a"), u64("imm")).i_of("ash");
 	gen.op("ashf").float_of("ash", "Binary");
 
+	gen.op("band").args(u16("dst"), u16("a"), u16("b"));
+	gen.op("bandi").args(u16("dst"), u16("a"), u64("imm")).i_of("band");
+	gen.op("bandf").float_of("band", "Binary");
+
 	gen.expand_replicas();
 	gen.fixup();
 

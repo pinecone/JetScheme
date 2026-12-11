@@ -68,6 +68,40 @@
   (+ 0.5 (arithmetic-shift value -1)))
 ($check (eq? 4.5 (shift-result-chain 8)))
 
+;; Lowered bitwise-and calls agree with the first-class primitive's 32-bit semantics.
+(define (check-band-case lhs rhs expected)
+  ($check (eq? expected (bitwise-and lhs rhs)))
+  ($check (eq? expected (apply bitwise-and (list lhs rhs)))))
+(check-band-case 9.75 7.9 1)
+(check-band-case -9.75 15 7)
+(check-band-case 4294967296 -1 0)
+(check-band-case 4294967297 1 1)
+(check-band-case 4294967295 255 255)
+(check-band-case 2147483648 2147483648 -2147483648)
+(check-band-case -2147483648 -1 -2147483648)
+(check-band-case -0.0 255 0)
+
+;; Immediate bitwise-and chains in unboxed-float accumulator.
+(define (band-chain value)
+  (+ (bitwise-and (+ value 0.75) 31) 0.5))
+($check (eq? 1.5 (band-chain 32.25)))
+($check (eq? 31.5 (band-chain -2.25)))
+
+(define (band-rhs-chain mask)
+  (bitwise-and 255 (+ mask 0.75)))
+($check (eq? 15 (band-rhs-chain 14.25)))
+
+(define (band-plane-index x y)
+  (+ (* (bitwise-and y 31) 32) (bitwise-and x 31)))
+($check (eq? 65 (band-plane-index 33 34)))
+
+;; Variadic bitwise-and still works via the primitive.
+($check (= 1 (bitwise-and 7 5 3)))
+($check (= 7 (bitwise-and 7)))
+
+;; Non-finite immediate in dead branch must not fail at load time.
+($check (eq? 'ok (if #f (bitwise-and 1 (/ 1.0 0.0)) 'ok)))
+
 ;; A stored result remains canonical when used more than once.
 (let ((value (arithmetic-shift -0.75 -16)))
   ($check (eq? 0 value))

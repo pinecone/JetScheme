@@ -43,6 +43,16 @@ JET_ALWAYS_INLINE inline double arithmetic_shift_number(VmState& vm, double valu
 	return static_cast<double>(shifted);
 }
 
+JET_ALWAYS_INLINE inline double bitwise_and_immediate(VmState& vm, double value, int32_t mask)
+{
+	return static_cast<double>(to_int32(vm, value) & mask);
+}
+
+JET_ALWAYS_INLINE inline double bitwise_and_number(VmState& vm, double lhs, double rhs)
+{
+	return static_cast<double>(to_int32(vm, lhs) & to_int32(vm, rhs));
+}
+
 JET_ALWAYS_INLINE inline bool as_uint64(Atom atom, uint64_t& value)
 {
 	if (atom.bits == 0) [[unlikely]]

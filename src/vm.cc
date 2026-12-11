@@ -45,36 +45,49 @@ static constexpr GcDestructor gc_destructor_table[jet_tag::TAG_MAX]{
 
 static_assert(gc_destructor_table[jet_tag::pair] == gc_destroy<Cons>);
 static_assert(gc_destructor_table[jet_tag::struct_] == nullptr);
-enum class ShiftDirection : uint8_t
+enum class ImmPrep : uint8_t
 {
 	Dynamic,
-	Left,
-	Right,
+	ShiftLeft,
+	ShiftRight,
+	Int32Mask,
 };
 
 static VmOp dispatch_table[256];
 static VmOp unboxed_float_handler(Opcode opcode, UnboxedFloatMode mode);
-static VmOp ash_immediate_handler(UnboxedFloatMode mode, ShiftDirection direction);
-static VmOp ashi_handler(ShiftDirection direction);
+template <Opcode op, ImmPrep imm_prep>
+static VmOp prepared_float_immediate_handler(UnboxedFloatMode mode);
+static VmOp ashi_handler(ImmPrep direction);
+JET_PRESERVE_NONE static void op_bandi_immediate(VM_OP_PARAMS);
 
-static ShiftDirection prepare_shift_immediate(uint64_t bits, uint32_t& magnitude)
+static bool prepare_int32_immediate(uint64_t bits, int32_t& out)
 {
 	Atom value{Atom::from_bits(bits)};
 	if (!is_type<jet::Type::Number>(value))
 	{
-		return ShiftDirection::Dynamic;
+		return false;
 	}
-	double shift{unbox<Number>(value)};
-	// Invalid counts must still fail at execution, not while loading an unused function.
-	if (!std::isfinite(shift) || shift < -0x1p63 || shift >= 0x1p63)
+	double number{unbox<Number>(value)};
+	// Invalid values must still fail at execution, not while loading an unused function.
+	if (!std::isfinite(number) || number < -0x1p63 || number >= 0x1p63)
 	{
-		return ShiftDirection::Dynamic;
+		return false;
 	}
-	int32_t count{static_cast<int32_t>(static_cast<int64_t>(shift))};
+	out = static_cast<int32_t>(static_cast<int64_t>(number));
+	return true;
+}
+
+static ImmPrep prepare_shift_immediate(uint64_t bits, uint32_t& magnitude)
+{
+	int32_t count{};
+	if (!prepare_int32_immediate(bits, count))
+	{
+		return ImmPrep::Dynamic;
+	}
 	uint32_t count_bits{static_cast<uint32_t>(count)};
 	// Loaded immediates hold a masked magnitude; unsigned negation handles INT32_MIN.
 	magnitude = (count >= 0 ? count_bits : 0U - count_bits) & 31;
-	return count >= 0 ? ShiftDirection::Left : ShiftDirection::Right;
+	return count >= 0 ? ImmPrep::ShiftLeft : ImmPrep::ShiftRight;
 }
 
 uint16_t Gc::register_struct_destructor(VmState& vm, StructDestructor destructor)
@@ -614,28 +627,49 @@ LoadedProgram load_program(VmState& vm, Code* bytecode, size_t n_bytes)
 			{
 				OP_ashi* operands{reinterpret_cast<OP_ashi*>(code + OPCODE_SIZE)};
 				uint32_t magnitude{};
-				ShiftDirection direction{prepare_shift_immediate(operands->imm, magnitude)};
-				if (direction != ShiftDirection::Dynamic)
+				ImmPrep direction{prepare_shift_immediate(operands->imm, magnitude)};
+				if (direction != ImmPrep::Dynamic)
 				{
 					operands->imm = magnitude;
 					handler = ashi_handler(direction);
+				}
+			}
+			else if (static_cast<Opcode>(opcode) == Opcode::bandi)
+			{
+				OP_bandi* operands{reinterpret_cast<OP_bandi*>(code + OPCODE_SIZE)};
+				int32_t mask{};
+				if (prepare_int32_immediate(operands->imm, mask))
+				{
+					operands->imm = static_cast<uint32_t>(mask);
+					handler = op_bandi_immediate;
 				}
 			}
 			else if (unboxed_float_kind(static_cast<Opcode>(opcode)) != UnboxedFloatKind::None)
 			{
 				OP_unboxed_float* operands{reinterpret_cast<OP_unboxed_float*>(code + OPCODE_SIZE)};
 				handler = unboxed_float_handler(static_cast<Opcode>(opcode), operands->mode);
-				if (static_cast<Opcode>(opcode) == Opcode::ashf
-				    && (operands->mode == UnboxedFloatMode::StartImm
-				        || operands->mode == UnboxedFloatMode::Imm
-				        || operands->mode == UnboxedFloatMode::StoreImm))
+				bool is_imm_mode{operands->mode == UnboxedFloatMode::StartImm
+				                 || operands->mode == UnboxedFloatMode::Imm
+				                 || operands->mode == UnboxedFloatMode::StoreImm};
+				if (static_cast<Opcode>(opcode) == Opcode::ashf && is_imm_mode)
 				{
 					uint32_t magnitude{};
-					ShiftDirection direction{prepare_shift_immediate(operands->b, magnitude)};
-					if (direction != ShiftDirection::Dynamic)
+					ImmPrep direction{prepare_shift_immediate(operands->b, magnitude)};
+					if (direction != ImmPrep::Dynamic)
 					{
 						operands->b = magnitude;
-						handler = ash_immediate_handler(operands->mode, direction);
+						handler = direction == ImmPrep::ShiftLeft
+							? prepared_float_immediate_handler<Opcode::ashf, ImmPrep::ShiftLeft>(operands->mode)
+							: prepared_float_immediate_handler<Opcode::ashf, ImmPrep::ShiftRight>(operands->mode);
+					}
+				}
+				else if (static_cast<Opcode>(opcode) == Opcode::bandf && is_imm_mode)
+				{
+					int32_t mask{};
+					if (prepare_int32_immediate(operands->b, mask))
+					{
+						operands->b = static_cast<uint32_t>(mask);
+						handler = prepared_float_immediate_handler<Opcode::bandf, ImmPrep::Int32Mask>(operands->mode);
 					}
 				}
 			}
@@ -1563,6 +1597,15 @@ JET_ALWAYS_INLINE static Atom ash_atoms(VmState& vm, Atom lhs, Atom rhs)
 	return box(Number::trusted(arithmetic_shift_number(vm, unbox<Number>(lhs), unbox<Number>(rhs))));
 }
 
+JET_ALWAYS_INLINE static Atom band_atoms(VmState& vm, Atom lhs, Atom rhs)
+{
+	JET_DIE_UNLESS(
+		&vm,
+		is_type<jet::Type::Number>(lhs) && is_type<jet::Type::Number>(rhs),
+		"bitwise-and: expected numbers");
+	return box(Number::trusted(bitwise_and_number(vm, unbox<Number>(lhs), unbox<Number>(rhs))));
+}
+
 JET_ALWAYS_INLINE static Atom min_atoms(VmState& vm, Atom lhs, Atom rhs)
 {
 	JET_DIE_UNLESS(
@@ -1836,18 +1879,31 @@ JET_PRESERVE_NONE static void op_ashi_immediate(VM_OP_PARAMS)
 	DISPATCH();
 }
 
-static VmOp ashi_handler(ShiftDirection direction)
+static VmOp ashi_handler(ImmPrep direction)
 {
 	switch (direction)
 	{
-		case ShiftDirection::Left:
+		case ImmPrep::ShiftLeft:
 			return op_ashi_immediate<true>;
-		case ShiftDirection::Right:
+		case ImmPrep::ShiftRight:
 			return op_ashi_immediate<false>;
-		case ShiftDirection::Dynamic:
+		case ImmPrep::Dynamic:
 			return op_binop_ri_impl<ash_atoms, OP_ashi>;
+		default:
+			JET_DIE(nullptr, "invalid shift direction {}", static_cast<uint8_t>(direction));
 	}
-	JET_DIE(nullptr, "invalid shift direction {}", static_cast<uint8_t>(direction));
+}
+
+JET_PRESERVE_NONE static void op_bandi_immediate(VM_OP_PARAMS)
+{
+	OP_bandi* operands{reinterpret_cast<OP_bandi*>(pc)};
+	pc += sizeof(*operands);
+	Atom lhs{frame_regs[operands->a]};
+	JET_DIE_UNLESS(&s, is_type<jet::Type::Number>(lhs), "bitwise-and: expected numbers");
+	double result{bitwise_and_immediate(
+		s, unbox<Number>(lhs), static_cast<int32_t>(static_cast<uint32_t>(operands->imm)))};
+	frame_regs[operands->dst] = box(Number::trusted(result));
+	DISPATCH();
 }
 
 static constexpr const char* unboxed_float_name(Opcode op)
@@ -1864,6 +1920,8 @@ static constexpr const char* unboxed_float_name(Opcode op)
 			return "/";
 		case Opcode::ashf:
 			return "arithmetic-shift";
+		case Opcode::bandf:
+			return "bitwise-and";
 		case Opcode::minf:
 			return "min";
 		case Opcode::maxf:
@@ -1916,7 +1974,7 @@ JET_ALWAYS_INLINE static void unboxed_float_check(VmState& vm, const Atom& value
 	}
 }
 
-template <Opcode op, UnboxedFloatMode mode, ShiftDirection direction = ShiftDirection::Dynamic>
+template <Opcode op, UnboxedFloatMode mode, ImmPrep imm_prep = ImmPrep::Dynamic>
 JET_PRESERVE_NONE static void op_unboxed_float(VM_OP_PARAMS)
 {
 	static_assert(unboxed_float_valid(op, mode));
@@ -1953,15 +2011,15 @@ JET_PRESERVE_NONE static void op_unboxed_float(VM_OP_PARAMS)
 		}
 	}()};
 
-	constexpr bool prepared_shift{op == Opcode::ashf && direction != ShiftDirection::Dynamic};
-	static_assert(!prepared_shift || addressing.imm);
+	constexpr bool prepared_imm{imm_prep != ImmPrep::Dynamic};
+	static_assert(!prepared_imm || addressing.imm);
 	OP_unboxed_float* operands{reinterpret_cast<OP_unboxed_float*>(pc)};
 	pc += sizeof(*operands);
 	if constexpr (!addressing.left_unboxed)
 	{
 		unboxed_float_check<op>(s, frame_regs[operands->a]);
 	}
-	if constexpr (!addressing.right_unboxed && !unboxed_float_unary(op) && !prepared_shift)
+	if constexpr (!addressing.right_unboxed && !unboxed_float_unary(op) && !prepared_imm)
 	{
 		unboxed_float_check<op>(
 			s, addressing.imm ? Atom::from_bits(operands->b) : frame_regs[operands->b]);
@@ -1973,7 +2031,7 @@ JET_PRESERVE_NONE static void op_unboxed_float(VM_OP_PARAMS)
 	{
 		left = load_float_volatile(&frame_regs[operands->a].bits);
 	}
-	if constexpr (!addressing.right_unboxed && !unboxed_float_unary(op) && !prepared_shift)
+	if constexpr (!addressing.right_unboxed && !unboxed_float_unary(op) && !prepared_imm)
 	{
 		Atom rhs{addressing.imm ? Atom::from_bits(operands->b) : frame_regs[operands->b]};
 		right = load_float_volatile(&rhs.bits);
@@ -2025,14 +2083,26 @@ JET_PRESERVE_NONE static void op_unboxed_float(VM_OP_PARAMS)
 		}
 		else if constexpr (op == Opcode::ashf)
 		{
-			if constexpr (prepared_shift)
+			if constexpr (prepared_imm)
 			{
-				result = arithmetic_shift_immediate<direction == ShiftDirection::Left>(
+				result = arithmetic_shift_immediate<imm_prep == ImmPrep::ShiftLeft>(
 					s, left, static_cast<uint32_t>(operands->b));
 			}
 			else
 			{
 				result = arithmetic_shift_number(s, left, right);
+			}
+		}
+		else if constexpr (op == Opcode::bandf)
+		{
+			if constexpr (prepared_imm)
+			{
+				result = bitwise_and_immediate(
+					s, left, static_cast<int32_t>(static_cast<uint32_t>(operands->b)));
+			}
+			else
+			{
+				result = bitwise_and_number(s, left, right);
 			}
 		}
 		else if constexpr (op == Opcode::minf)
@@ -2077,7 +2147,7 @@ JET_PRESERVE_NONE static void op_unboxed_float(VM_OP_PARAMS)
 				result = 0.0;
 			}
 		}
-		if constexpr (op == Opcode::ashf)
+		if constexpr (op == Opcode::ashf || op == Opcode::bandf)
 		{
 			// An int32 result converts exactly to a canonical double: no NaN or negative-zero fixup.
 			unboxed_float = Number::trusted(result).value;
@@ -2099,29 +2169,20 @@ JET_PRESERVE_NONE static void op_unboxed_float(VM_OP_PARAMS)
 	DISPATCH();
 }
 
-template <ShiftDirection direction>
-static VmOp ash_immediate_handler(UnboxedFloatMode mode)
+template <Opcode op, ImmPrep imm_prep>
+static VmOp prepared_float_immediate_handler(UnboxedFloatMode mode)
 {
 	switch (mode)
 	{
 		case UnboxedFloatMode::StartImm:
-			return op_unboxed_float<Opcode::ashf, UnboxedFloatMode::StartImm, direction>;
+			return op_unboxed_float<op, UnboxedFloatMode::StartImm, imm_prep>;
 		case UnboxedFloatMode::Imm:
-			return op_unboxed_float<Opcode::ashf, UnboxedFloatMode::Imm, direction>;
+			return op_unboxed_float<op, UnboxedFloatMode::Imm, imm_prep>;
 		case UnboxedFloatMode::StoreImm:
-			return op_unboxed_float<Opcode::ashf, UnboxedFloatMode::StoreImm, direction>;
+			return op_unboxed_float<op, UnboxedFloatMode::StoreImm, imm_prep>;
 		default:
-			JET_DIE(nullptr, "invalid immediate shift mode {}", static_cast<uint8_t>(mode));
+			JET_DIE(nullptr, "invalid immediate float mode {}", static_cast<uint8_t>(mode));
 	}
-}
-
-static VmOp ash_immediate_handler(UnboxedFloatMode mode, ShiftDirection direction)
-{
-	if (direction == ShiftDirection::Left)
-	{
-		return ash_immediate_handler<ShiftDirection::Left>(mode);
-	}
-	return ash_immediate_handler<ShiftDirection::Right>(mode);
 }
 
 template <Opcode op, UnboxedFloatMode mode>
@@ -2173,6 +2234,8 @@ static VmOp unboxed_float_handler(Opcode opcode, UnboxedFloatMode mode)
 			return unboxed_float_handler<Opcode::divf>(mode);
 		case Opcode::ashf:
 			return unboxed_float_handler<Opcode::ashf>(mode);
+		case Opcode::bandf:
+			return unboxed_float_handler<Opcode::bandf>(mode);
 		case Opcode::minf:
 			return unboxed_float_handler<Opcode::minf>(mode);
 		case Opcode::maxf:
@@ -2209,6 +2272,7 @@ static constexpr auto& op_subf = op_unboxed_float<Opcode::subf, UnboxedFloatMode
 static constexpr auto& op_mulf = op_unboxed_float<Opcode::mulf, UnboxedFloatMode::Start>;
 static constexpr auto& op_divf = op_unboxed_float<Opcode::divf, UnboxedFloatMode::Start>;
 static constexpr auto& op_ashf = op_unboxed_float<Opcode::ashf, UnboxedFloatMode::Start>;
+static constexpr auto& op_bandf = op_unboxed_float<Opcode::bandf, UnboxedFloatMode::Start>;
 static constexpr auto& op_minf = op_unboxed_float<Opcode::minf, UnboxedFloatMode::Start>;
 static constexpr auto& op_maxf = op_unboxed_float<Opcode::maxf, UnboxedFloatMode::Start>;
 static constexpr auto& op_truncf = op_unboxed_float<Opcode::truncf, UnboxedFloatMode::Start>;
@@ -2228,6 +2292,7 @@ static constexpr auto& op_sub = op_binop_rr_impl<sub_atoms, OP_sub>;
 static constexpr auto& op_mul = op_binop_rr_impl<mul_atoms, OP_mul>;
 static constexpr auto& op_div = op_binop_rr_impl<div_atoms, OP_div>;
 static constexpr auto& op_ash = op_binop_rr_impl<ash_atoms, OP_ash>;
+static constexpr auto& op_band = op_binop_rr_impl<band_atoms, OP_band>;
 static constexpr auto& op_min = op_binop_rr_impl<min_atoms, OP_min>;
 static constexpr auto& op_max = op_binop_rr_impl<max_atoms, OP_max>;
 static constexpr auto& op_cmp = op_binop_rr_impl<numeq_atoms, OP_cmp>;
@@ -2241,6 +2306,7 @@ static constexpr auto& op_subi = op_binop_ri_impl<sub_atoms, OP_subi>;
 static constexpr auto& op_muli = op_binop_ri_impl<mul_atoms, OP_muli>;
 static constexpr auto& op_divi = op_binop_ri_impl<div_atoms, OP_divi>;
 static constexpr auto& op_ashi = op_binop_ri_impl<ash_atoms, OP_ashi>;
+static constexpr auto& op_bandi = op_binop_ri_impl<band_atoms, OP_bandi>;
 static constexpr auto& op_mini = op_binop_ri_impl<min_atoms, OP_mini>;
 static constexpr auto& op_maxi = op_binop_ri_impl<max_atoms, OP_maxi>;
 static constexpr auto& op_cmpi = op_binop_ri_impl<numeq_atoms, OP_cmpi>;
