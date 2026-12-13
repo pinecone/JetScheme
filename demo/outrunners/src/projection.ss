@@ -1,0 +1,111 @@
+;; The first distance is absolute, not the camera's wrapped byte offset.
+(define RoadCamera (struct 'RoadCamera '(x y z pitch yaw first)))
+(define ProjectedPoint (struct 'ProjectedPoint '(scale width x y priority lanes tag)))
+(define CameraRotation (struct 'CameraRotation '(cy sy yx cp yz zx sp zz)))
+(define RoadProjection (struct 'RoadProjection '(points first count rotation clips)))
+;; #f height denotes the initial 224 - horizon, not a projected row.
+(define RoadClip (struct 'RoadClip '(sample depth height)))
+
+(define (make-road-projection)
+  (let ((points (make-vector 128 #f)))
+    (let loop ((index 0))
+      (when (< index 128)
+        (setf! points index (ProjectedPoint 0 0 0 0 0 0 0))
+        (loop (+ index 1))))
+    (RoadProjection points 0 0 (CameraRotation 0 0 0 0 0 0 0 0) '())))
+
+(define (rotation-product left right)
+  (floor (/ (+ (* left right) 8192) 16384)))
+
+;; 0x10334 saves this matrix for the object draws at 0x9a1b.
+(define (rotate-camera! rotation data camera)
+  (let* ((pitch (ref camera 'pitch)) (yaw (ref camera 'yaw))
+         (sp (road-sine data pitch)) (cp (road-cosine data pitch))
+         (sy (road-sine data yaw)) (cy (road-cosine data yaw)))
+    (setf! rotation 'cy cy)
+    (setf! rotation 'sy sy)
+    (setf! rotation 'yx (rotation-product sp sy))
+    (setf! rotation 'cp cp)
+    (setf! rotation 'yz (rotation-product sp cy))
+    (setf! rotation 'zx (rotation-product cp sy))
+    (setf! rotation 'sp sp)
+    (setf! rotation 'zz (rotation-product cp cy))))
+
+;; Only the road loop adds the signed shift count before SHA.
+(define (camera-component sum)
+  (floor (/ (road-coordinate sum) 16384)))
+
+(define (camera-across rotation x z bias)
+  (camera-component (+ bias (- (* (ref rotation 'cy) x) (* (ref rotation 'sy) z)))))
+
+(define (camera-up rotation x y z bias)
+  (camera-component (+ bias (* (ref rotation 'yx) x) (* (ref rotation 'cp) y) (* (ref rotation 'yz) z))))
+
+(define (camera-depth rotation x y z bias)
+  (camera-component (+ bias (* (ref rotation 'zx) x) (* (- (ref rotation 'sp)) y) (* (ref rotation 'zz) z))))
+
+(define (perspective-component value scale)
+  (floor (/ (+ (road-coordinate (* value scale)) 2048) 4096)))
+
+(define (project-road! projection roms window camera near far)
+  (let* ((program (ref roms 'program)) (data (ref roms 'data))
+         (first (ref camera 'first)) (count (quotient far 128))
+         (points (ref projection 'points)) (rotation (ref projection 'rotation))
+         (last-y 32767) (depth-key 3) (candidate 32767) (height #f) (records '()))
+    ;; 0x104af pairs the new depth with the OLD height. The final call
+    ;; uses the last register values, not necessarily the last point.
+    (define (record! index)
+      (when (or (not height) (< candidate height))
+        (set! records (cons (RoadClip index depth-key height) records))
+        (set! height candidate)))
+    (define (transform! point out index)
+      (let* ((x (- (ref point 'x) (ref camera 'x)))
+             (y (- (ref point 'y) (ref camera 'y)))
+             (z (- (ref point 'z) (ref camera 'z)))
+             (depth (camera-depth rotation x y z -14)))
+        (if (or (<= depth near) (>= depth far))
+            (begin
+              (setf! out 'scale 0)
+              ;; Only a rejection on the terminal iteration reaches
+              ;; 0x104a9. A subsequent repeat preserves the raw transform.
+              (if (= index (- count 1))
+                  (begin (set! candidate last-y) (set! depth-key 3))
+                  (begin
+                    (set! candidate (signed-half (camera-up rotation x y z -14)))
+                    (set! depth-key (bitwise-and depth 65535)))))
+            (let ((scale (rom-u16 data (+ 631616 (* 2 depth))))
+                  (across (camera-across rotation x z -14))
+                  (up (camera-up rotation x y z -14)))
+              (setf! out 'scale scale)
+              (setf! out 'width (bitwise-and (perspective-component (ref point 'width) scale) 65535))
+              (setf! out 'x (signed-half (perspective-component across scale)))
+              (setf! out 'y (signed-half (- (perspective-component up scale))))
+              (setf! out 'priority (rom-u16 data (+ 656192 (* 2 depth))))
+              (set! candidate (ref out 'y))
+              (set! depth-key (ref out 'priority))
+              (when (> candidate last-y) (record! index))
+              (set! last-y candidate)))))
+
+    (unless (and (<= 0 near) (< near far) (<= 128 far) (<= far 12288))
+      (error "Invalid OutRunners projection range"))
+    (setf! projection 'count 0)
+    (setf! projection 'first first)
+    (rotate-camera! rotation data camera)
+    (let loop ((index 0))
+      (when (< index count)
+        (let ((point (road-point window (+ first index))) (out (ref points index)))
+          ;; 0x103a8, 0x104d8. A repeated sample borrows geometry only.
+          (if (zero? (ref program (+ 67445 index)))
+              (let ((previous (ref points (- index 1))))
+                (setf! out 'scale (ref previous 'scale))
+                (setf! out 'width (ref previous 'width))
+                (setf! out 'x (ref previous 'x))
+                (setf! out 'y (ref previous 'y))
+                (setf! out 'priority (ref previous 'priority)))
+              (transform! point out index))
+          (setf! out 'lanes (ref point 'lanes))
+          (setf! out 'tag (ref point 'tag)))
+        (loop (+ index 1))))
+    (record! (- count 1))
+    (setf! projection 'clips (reverse (cons (RoadClip #f 3 height) records)))
+    (setf! projection 'count count)))

@@ -1,0 +1,62 @@
+;; 0x14064: each diverging road covers 40 samples. The last sample
+;; closes the last strip; it cannot start a new one.
+(define fork-road-length 40)
+
+;; 0x141e6 interpolates from the farther endpoint toward the nearer one.
+;; The one-line path at 0x14252 takes X from the far end but the scale
+;; from the near end. Both paths use 0x370, not sprite 116's source width.
+(define (fork-road-batch part palette priority near-y near-x near-scale far-y far-x far-scale rows)
+  (let* ((height (- near-y far-y)) (count (min rows (- 2 far-y)))
+         (parts (make-vector count #f)))
+    (define (blend near far index)
+      (quotient (+ (* index near) (* (- height index) far)) height))
+    (let loop ((index 0))
+      (when (< index count)
+        (let* ((x (blend near-x far-x index))
+               (scale (if (= rows 1) near-scale (blend near-scale far-scale index)))
+               (width (bitwise-and (quotient (* 880 scale) 4096) 1023)))
+          (setf! parts index (GridRectangle part palette x (+ far-y index) width 1)))
+        (loop (+ index 1))))
+    (GridBatch priority parts)))
+
+(define (emit-fork-road! roms window projection object emit!)
+  (let* ((program (ref roms 'program)) (data (ref roms 'data))
+         (section (ref (ref window 'section) 'number))
+         (palette-id (rom-u16 program (+ 82740 (* 2 section))))
+         (palette (rom-u16 program (sprite-palette-list program palette-id)))
+         (part (ref (read-sprite-frame roms 116 0) 0))
+         (points (ref projection 'points)) (count (ref projection 'count))
+         (start (- (ref object 'first) (ref projection 'first)))
+         (end (min (- count 1) (+ start fork-road-length))) (side (ref object 'side)))
+    (define (scale point) (min 8184 (ref point 'scale)))
+    (define (x point index)
+      (let* ((cosine (road-cosine data (+ 2048 (* 8 (- index start)))))
+             (offset (quotient (* (+ cosine 16384) 20870) 16384)))
+        (+ (ref point 'x) (* side (quotient (* (scale point) offset) 4096)))))
+    ;; Repeated or rising rows are skipped without replacing the anchor.
+    ;; The first invalid point after the visible run ends the walk.
+    (define (strips index near-y near-x near-scale bottom)
+      (when (<= index end)
+        (let* ((point (ref points index)) (far-y (ref point 'y)))
+          (cond ((zero? (ref point 'scale)) #f)
+                ((>= far-y near-y) (strips (+ index 1) near-y near-x near-scale bottom))
+                (else
+                 (let ((far-x (x point index)) (far-scale (scale point)))
+                   (when (<= -640 far-x 640)
+                     (let ((batch (fork-road-batch part palette (ref point 'priority)
+                                                   near-y near-x near-scale far-y far-x far-scale
+                                                   (- bottom far-y))))
+                       (emit! batch batch))
+                     (strips (+ index 1) far-y far-x far-scale far-y))))))))
+    (let find-visible ((index 0))
+      (when (< index end)
+        (if (zero? (ref (ref points index) 'scale))
+            (find-visible (+ index 1))
+            (let find-anchor ((anchor index))
+              (when (< anchor end)
+                (let ((point (ref points anchor)) (next (ref points (+ anchor 1))))
+                  (when (positive? (ref point 'scale))
+                    (if (or (< anchor start) (>= (ref next 'y) 2))
+                        (find-anchor (+ anchor 1))
+                        (strips (+ anchor 1) (ref point 'y) (x point anchor) (scale point)
+                                (if (>= index start) 2 (ref point 'y)))))))))))))

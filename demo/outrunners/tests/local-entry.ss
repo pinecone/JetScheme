@@ -1,0 +1,166 @@
+(include "../src/roms.ss")
+(include "../src/local-entry.ss")
+
+(define roms (load-roms (ref argv 0) (ref argv 1)))
+(define program (ref roms 'program))
+(define sections (read-course program))
+(define art (read-race-art roms))
+
+;; Sequence 1: solo admission with early confirmation (pairs 77 and 107).
+;; Because nobody joins on the other seat, the 600-tick joining timer
+;; counts down from pair 4 to pair 603, closing on pair 604.
+(let ((entry (make-local-entry roms (make-grid-lists) 1))
+      (input (make-driver-input)))
+  (let loop ((pair 1))
+    (let ((button (if (or (= pair 77) (= pair 107)) 64 0)))
+      (setf! input 'wheel (if (> pair 77) 0 128))
+      (setf! input 'pressed button))
+    (let ((done? (advance-local-entry! entry (= pair 1) input #f))
+          (choice (ref entry 'choice)))
+      (cond ((= pair 1)
+             ($check (eq? 'joining (ref choice 'stage)))
+             ($check (not (ref entry 'admitted?)))
+             ($check (= 0 (ref entry 'remaining))))
+            ((= pair 2)
+             ($check (ref entry 'announcement?))
+             ($check (= 600 (ref entry 'remaining))))
+            ((= pair 3)
+             ($check (ref entry 'admitted?))
+             ($check (not (ref entry 'announcement?)))
+             ($check (= 600 (ref entry 'remaining))))
+            ((= pair 4) ($check (= 599 (ref entry 'remaining))))
+            ((= pair 33) ($check (eq? 'setup (ref choice 'stage))))
+            ((= pair 34) ($check (eq? 'loading (ref choice 'stage))))
+            ((= pair 35)
+             ($check (eq? 'intro (ref choice 'stage)))
+             ($check (= 2 (ref choice 'car))))
+            ((= pair 77) ($check (eq? 'transmission (ref choice 'stage))))
+            ((= pair 107)
+             ($check (eq? 'waiting (ref choice 'stage)))
+             ($check (= 1 (ref choice 'transmission))))
+            ((= pair 603)
+             ($check (= 0 (ref entry 'remaining)))
+             ($check (eq? 'waiting (ref choice 'stage))))
+            ((= pair 604) ($check (eq? 'ready (ref choice 'stage))))
+            ((= pair 605) ($check (eq? 'leaving (ref choice 'stage))))
+            ((= pair 664) ($check (eq? 'fade (ref choice 'stage))))
+            ((= pair 665) ($check (eq? 'fading (ref choice 'stage))))
+            ((= pair 696) ($check done?)))
+      (if done?
+          ($check (= 696 pair))
+          (begin
+            (when (>= pair 700) (error "OutRunners solo selector did not finish"))
+            (loop (+ pair 1))))))
+
+  ;; Resume into the solo grid and drive through countdown, launch D1, D2, D3.
+  (setf! input 'wheel 128)
+  (setf! input 'accelerator 255)
+  (let ((cabinet (resume-local-grid entry (make-grid-renderer (make-race-view art 0))
+                                    (make-road-window roms sections 0 1) 7 0 0))
+        (seen-frames 0))
+    ($check (= 2 (ref cabinet 'number)))
+    ($check (= 1 (ref cabinet 'transmission)))
+    ($check (= 160 (ref (ref cabinet 'saved) 'x)))
+    ($check (= 0 (ref (ref cabinet 'position) 'lateral)))
+
+    ;; Walk through init (timer=149) + 148 parked walks (timer 148..1) + D1 + D2 + D3 = 152 walks.
+    (let loop ((walk 0))
+      (let ((timer (ref cabinet 'timer)))
+        (setf! input 'pressed (if (or (eqv? timer 148) (eqv? timer 1)) 16 0)))
+      (let* ((pass (walk-grid! cabinet input))
+             (va (grid-interrupt! cabinet))
+             (vb (grid-interrupt! cabinet)))
+        (when (ref va 'rows)
+          (set! seen-frames (+ seen-frames 1)))
+        (when (ref vb 'rows)
+          (set! seen-frames (+ seen-frames 1)))
+        (cond
+          ;; Timer 60 -> 59: 1P label disappears on timer < 60.
+          ((= walk 90)
+           ($check (= 59 (ref cabinet 'timer)))
+           ($check (not (ref (ref (ref vb 'root) 'entry) 'label?))))
+          ;; Timer 31 -> 30: READY banner and LCD command 0x3d (61).
+          ((= walk 119)
+           ($check (= 30 (ref cabinet 'timer)))
+           ($check (= 61 (ref (ref cabinet 'panel) 'command))))
+          ;; Walk 149 = D1 (timer 1 -> 0): launch, GO banner, radio starts.
+          ((= walk 149)
+           ($check (= 0 (ref cabinet 'timer)))
+           ($check (= 1 (ref cabinet 'driving-walks)))
+           ($check (= 62 (ref (ref cabinet 'panel) 'command)))
+           ($check (= 207 (ref (ref cabinet 'vehicle) 'speed)))
+           ($check (= 207 (ref (ref (ref pass 'outgoing) 'launch) 'speed)))
+           ($check (not (ref (ref pass 'received) 'launch)))
+           ($check (= 1200 (ref (ref cabinet 'received-race) 'remaining)))
+           ($check (= 0 (ref (ref cabinet 'received-race) 'elapsed))))
+          ;; Walk 150 = D2: consumes D1 record, advances race clock to 1199 / 34.
+          ((= walk 150)
+           ($check (= 2 (ref cabinet 'driving-walks)))
+           ($check (= 207 (ref (ref (ref pass 'received) 'launch) 'speed)))
+           ($check (= 350 (ref (ref cabinet 'vehicle) 'speed)))
+           ($check (= 1200 (ref (ref cabinet 'received-race) 'remaining)))
+           ($check (= 1199 (ref (ref cabinet 'race) 'remaining)))
+           ($check (= 34 (ref (ref cabinet 'race) 'elapsed)))
+           ($check (= 0 (ref (ref cabinet 'wheels) 'acceleration)))
+           ($check (= 115 (ref (ref pass 'shot) 'origin))))
+          ;; Walk 151 = D3: consumes D2 record, race clock 1198 / 68.
+          ((= walk 151)
+           ($check (= 3 (ref cabinet 'driving-walks)))
+           ($check (= 350 (ref (ref (ref pass 'received) 'launch) 'speed)))
+           ($check (= 494 (ref (ref cabinet 'vehicle) 'speed)))
+           ($check (= 4 (ref (ref (ref pass 'outgoing) 'launch) 'progress)))
+           ($check (= 1199 (ref (ref cabinet 'received-race) 'remaining)))
+           ($check (= 34 (ref (ref cabinet 'received-race) 'elapsed)))
+           ($check (= 1198 (ref (ref cabinet 'race) 'remaining)))
+           ($check (= 68 (ref (ref cabinet 'race) 'elapsed)))
+           ($check (= 266 (ref (ref (ref pass 'shot) 'camera) 'pitch)))
+           ($check (= 1995 (ref (ref (ref pass 'shot) 'camera) 'z)))
+           ($check (= 1 (ref (ref cabinet 'wheels) 'acceleration)))
+           ($check (= 286720 (bytevector-length
+                               (draw-grid-publication! (ref cabinet 'renderer) vb)))))))
+      (when (< walk 151) (loop (+ walk 1))))
+    ;; Walks 3..151 produce 149 pairs = 298 renderable 60 Hz publications.
+    ($check (= 298 seen-frames))
+
+    ;; Continue sustained driving past D3: whole-point crossings, steering,
+    ;; braking, wheelspin, road extension, and scenery scrolling/retirement.
+    (let drive ((step 0))
+      (when (< step 90)
+        (let ((wheel (cond ((and (>= step 20) (< step 35)) 64)
+                           ((and (>= step 45) (< step 60)) 192)
+                           (else 128)))
+              (brake (if (and (>= step 65) (< step 75)) 200 0))
+              (accel (if (and (>= step 65) (< step 75)) 0 255)))
+          (setf! input 'wheel wheel)
+          (setf! input 'brake brake)
+          (setf! input 'accelerator accel)
+          (setf! input 'pressed (if (= step 15) 16 0)))
+        (walk-grid! cabinet input)
+        (let ((va (grid-interrupt! cabinet))
+              (vb (grid-interrupt! cabinet)))
+          (when (or (= step 30) (= step 60) (= step 89))
+            ($check (= 286720 (bytevector-length
+                                (draw-grid-publication! (ref cabinet 'renderer) vb))))))
+        (drive (+ step 1))))
+    ;; Verify we crossed whole road points, extended the road, steered,
+    ;; and retired passed scenery objects.
+    ($check (> (ref (ref cabinet 'position) 'distance) 5))
+    ($check (> (ref (ref cabinet 'window) 'generated) 109))
+    ($check (< (ref (ref cabinet 'race) 'remaining) 1110))))
+
+;; Sequence 2: no confirmations and one busy transfer. The 630 + 180
+;; selection clock outlasts the 600-tick joining window, so transmission
+;; timeout goes straight to 'ready without 'waiting.
+(let ((entry (make-local-entry roms (make-grid-lists) 0))
+      (input (make-driver-input)))
+  (setf! input 'wheel 128)
+  (let loop ((pair 1))
+    (let ((done? (advance-local-entry! entry (= pair 1) input (= pair 35))))
+      (if done?
+          (begin
+            ($check (= 935 pair))
+            ($check (= 2 (ref (ref entry 'choice) 'car)))
+            ($check (= 0 (ref (ref entry 'choice) 'transmission))))
+          (begin
+            (when (>= pair 950) (error "OutRunners solo timeout did not finish"))
+            (loop (+ pair 1)))))))

@@ -1,0 +1,88 @@
+;; 0x4066..0x4189: a data byte reuses the last status. Bit 7 of the last
+;; operand elides the delay; explicit zero also stays on this tick.
+(define SoundStream (struct 'SoundStream '(pos status delay)))
+
+(define (make-sound-stream) (SoundStream #f 0 0))
+
+(define (start-sound-stream! stream pos)
+  (setf! stream 'pos pos)
+  (setf! stream 'status 0)
+  (setf! stream 'delay 0))
+
+(define (tick-sound-stream! stream sp dispatch!)
+  (when (ref stream 'pos)
+    (when (positive? (ref stream 'delay))
+      (setf! stream 'delay (- (ref stream 'delay) 1)))
+    (let events ((count 0))
+      (when (and (ref stream 'pos) (zero? (ref stream 'delay)))
+        (when (>= count 1024) (error "Non-advancing sound stream"))
+        (let* ((pos (ref stream 'pos)) (byte (ref sp pos))
+               (status (if (< byte 128) (ref stream 'status) byte))
+               (kind (quotient status 16)) (channel (modulo status 16))
+               (data (if (< byte 128) pos (+ pos 1))))
+          (cond ((and (= status 255) (= (ref sp data) 47))
+                 (setf! stream 'pos #f)
+                 (dispatch! kind channel 47 0))
+                ((or (= kind 8) (= kind 9) (= kind 11) (= kind 12) (= kind 14))
+                 (let* ((last (if (or (= kind 8) (= kind 12)) data (+ data 1)))
+                        (raw (ref sp last)) (next (+ last 1)))
+                   (setf! stream 'status status)
+                   (if (>= raw 128) (setf! stream 'pos next)
+                       (let ((delay (ref sp next)))
+                         (if (< delay 128)
+                             (begin (setf! stream 'delay delay) (setf! stream 'pos (+ next 1)))
+                             (begin
+                               (setf! stream 'delay (+ (* 128 (- delay 128)) (ref sp (+ next 1))))
+                               (setf! stream 'pos (+ next 2))))))
+                   (dispatch! kind channel (ref sp data) (modulo raw 128))))
+                (else (error "Unexpected sound stream status"))))
+        (events (+ count 1))))))
+
+;; Replacing a pitched stream loses its future note-offs. Release its
+;; keys, leaving one-shot channel 14 samples alone.
+(define (release-effect-notes! effects)
+  (let ((notes (ref effects 'voice-notes)))
+    (let loop ((index 0))
+      (when (< index (vector-length notes))
+        (when (>= (ref notes index) 0) (release-note! effects (ref notes index)))
+        (loop (+ index 1))))))
+
+;; Z80 0x426d and 0x428d: separate 0x8f and 0xcf streams. The latter
+;; also carries melodic effects, including the section 25 pass (178).
+(define (start-sound-command! audio sp cmd)
+  (let* ((ptr (rom-u16 sp (+ 17627 (* 2 cmd)))) (flag (ref sp ptr)))
+    (cond ((= cmd 31) (stop-music! (ref audio 'music)))
+          ((and (= flag 143) (= (ref sp (+ ptr 1)) 158))
+           (start-sound-stream! (ref audio 'effect-stream) (+ ptr 1)))
+          ((= flag 207)
+           (let ((effects (ref audio 'effects)))
+             (release-effect-notes! effects)
+             (unless (ref (ref effects 'channels) 14)
+               (load-note-channels! effects sp (+ (rom-u16 sp 6215) 81) 50))
+             (start-sound-stream! (ref effects 'stream) (+ ptr 1))))
+          ((and (or (<= 1 cmd 20) (<= 224 cmd 244)) (= flag 16))
+           (start-music-track! (ref audio 'music) sp cmd)))))
+
+(define (step-effect-tick! audio sp)
+  (let* ((samples (ref audio 'samples)) (effects (ref audio 'effects)) (voices (ref effects 'voices)))
+    (define (one-shot! note velocity)
+      (when (positive? velocity)
+        (let ((info (multipcm-instrument-sample sp 241 note)))
+          (when info
+            (let find ((slot 0))
+              (when (< slot (vector-length voices))
+                (let ((voice (ref voices slot)))
+                  (if (ref voice 'active?) (find (+ slot 1))
+                      ;; 0x041e, 0x05c0: channel 14 has full volume (0xff).
+                      (let* ((level (quotient (* 255 (ref sp (+ 8214 velocity))) 256))
+                             (gain (multipcm-gain (- 255 level))))
+                        (setf! (ref effects 'voice-notes) slot -1)
+                        (start-pcm-voice! voice (ref samples (car info)) 2 (cdr info) gain #f 'hold))))))))))
+    (define (effect! kind channel first value)
+      (cond ((= channel 14) (when (= kind 9) (one-shot! first value)))
+            ((not (= kind 15)) (dispatch-note! effects sp samples kind channel first value))))
+    (tick-sound-stream! (ref audio 'effect-stream) sp effect!)
+    (tick-sound-stream! (ref effects 'stream) sp
+      (lambda (kind channel first value)
+        (if (= kind 15) (release-effect-notes! effects) (effect! kind channel first value))))
+    (step-notes! effects)))
