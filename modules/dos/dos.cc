@@ -6,6 +6,7 @@
 #include "runtime.h"
 
 #define SOKOL_GLCORE
+#include "input.h"
 #include "sokol/sokol_app.h"
 #include "sokol/sokol_audio.h"
 #include "sokol/sokol_gfx.h"
@@ -19,6 +20,7 @@
 #include <algorithm>
 #include <cmath>
 #include <mutex>
+#include <string_view>
 #include <vector>
 
 namespace
@@ -181,10 +183,7 @@ void main() {
 		bool ready{};
 		bool palette_dirty{};
 		uint8_t rgba[PALETTE_COLORS * 4]{};
-		bool keys[SAPP_MAX_KEYCODES]{};
-		bool mouse_buttons[3]{};
-		double mouse_dx{};
-		double mouse_dy{};
+		dos::Input input;
 	};
 
 	Video video{};
@@ -298,9 +297,12 @@ void main() {
 		return saudio_isvalid();
 	}
 
+	constexpr std::string_view MOUSE_NAMES[]{"left", "right", "middle"};
+	static_assert(SAPP_MOUSEBUTTON_LEFT == 0 && SAPP_MOUSEBUTTON_RIGHT == 1 && SAPP_MOUSEBUTTON_MIDDLE == 2);
+
 	struct KeyName
 	{
-		const char* name;
+		std::string_view name;
 		sapp_keycode code;
 	};
 
@@ -366,29 +368,6 @@ void main() {
 		}
 
 		JET_DIE(&s, "sound channel: unknown channel '{}', expected 'digi or 'pc", name);
-	}
-
-	sapp_keycode key_code(VmState& s, Atom key)
-	{
-		const std::string& name{*slow_unbox<Symbol>(s, key)};
-
-		if (name.size() == 1 && name[0] >= 'a' && name[0] <= 'z')
-		{
-			return static_cast<sapp_keycode>(SAPP_KEYCODE_A + (name[0] - 'a'));
-		}
-		if (name.size() == 1 && name[0] >= '0' && name[0] <= '9')
-		{
-			return static_cast<sapp_keycode>(SAPP_KEYCODE_0 + (name[0] - '0'));
-		}
-		for (const KeyName& entry : KEY_NAMES)
-		{
-			if (name == entry.name)
-			{
-				return entry.code;
-			}
-		}
-
-		JET_DIE(&s, "key-down?: unknown key '{}'", name);
 	}
 
 	void make_framebuffer()
@@ -482,37 +461,12 @@ void main() {
 	void frame_cb()
 	{
 		jet_enter_vm(*video.vm, video.frame_proc, nullptr, 0);
+		video.input.finish_frame();
 	}
 
 	void event_cb(const sapp_event* event)
 	{
-		if (event->type == SAPP_EVENTTYPE_MOUSE_MOVE)
-		{
-			video.mouse_dx += event->mouse_dx;
-			video.mouse_dy += event->mouse_dy;
-			return;
-		}
-		if (event->type == SAPP_EVENTTYPE_MOUSE_DOWN || event->type == SAPP_EVENTTYPE_MOUSE_UP)
-		{
-			if (event->mouse_button >= SAPP_MOUSEBUTTON_LEFT &&
-			    event->mouse_button <= SAPP_MOUSEBUTTON_MIDDLE)
-			{
-				video.mouse_buttons[event->mouse_button] = event->type == SAPP_EVENTTYPE_MOUSE_DOWN;
-			}
-			return;
-		}
-		if (event->key_code == SAPP_KEYCODE_INVALID)
-		{
-			return;
-		}
-		if (event->type == SAPP_EVENTTYPE_KEY_DOWN)
-		{
-			video.keys[event->key_code] = true;
-		}
-		else if (event->type == SAPP_EVENTTYPE_KEY_UP)
-		{
-			video.keys[event->key_code] = false;
-		}
+		video.input.handle(*event);
 	}
 
 	void cleanup_cb()
@@ -783,42 +737,92 @@ static bool sound_playing(VmState& s, Atom channel)
 	return audio.voices[slot].playing;
 }
 
-static bool key_down(VmState& s, Atom key)
+static Atom button_event(VmState& state, bool down, std::string_view name)
 {
-	return video.keys[key_code(s, key)];
+	Atom fields[]{box(state.symbols.intern(down ? "down" : "up")), box(state.symbols.intern(name))};
+	return vector_ctor(state, fields, fields + 2);
+}
+
+static bool key_down(VmState& state, Atom key)
+{
+	const std::string& name{*slow_unbox<Symbol>(state, key)};
+	if (name.size() == 1)
+	{
+		if (name[0] >= 'a' && name[0] <= 'z')
+		{
+			return video.input.keyboard.down(static_cast<sapp_keycode>(SAPP_KEYCODE_A + name[0] - 'a'));
+		}
+		if (name[0] >= '0' && name[0] <= '9')
+		{
+			return video.input.keyboard.down(static_cast<sapp_keycode>(SAPP_KEYCODE_0 + name[0] - '0'));
+		}
+	}
+	for (const auto& [label, code] : KEY_NAMES)
+	{
+		if (label == name)
+		{
+			return video.input.keyboard.down(code);
+		}
+	}
+	JET_DIE(&state, "key-down?: unknown key '{}'", name);
+}
+
+static Atom dequeue_key_event(VmState& state)
+{
+	while (const dos::Keyboard::Event* event = video.input.keyboard.dequeue())
+	{
+		if (event->code >= SAPP_KEYCODE_A && event->code <= SAPP_KEYCODE_Z)
+		{
+			constexpr std::string_view letters{"abcdefghijklmnopqrstuvwxyz"};
+			return button_event(state, event->down, letters.substr(event->code - SAPP_KEYCODE_A, 1));
+		}
+		if (event->code >= SAPP_KEYCODE_0 && event->code <= SAPP_KEYCODE_9)
+		{
+			constexpr std::string_view digits{"0123456789"};
+			return button_event(state, event->down, digits.substr(event->code - SAPP_KEYCODE_0, 1));
+		}
+		for (const auto& [name, code] : KEY_NAMES)
+		{
+			if (event->code == code)
+			{
+				return button_event(state, event->down, name);
+			}
+		}
+	}
+	return box(false);
 }
 
 static Number get_mouse_motion_x(VmState&)
 {
-	double delta{video.mouse_dx};
-	video.mouse_dx = 0.0;
+	double delta{video.input.dx};
+	video.input.dx = 0.0;
 	return Number::from_ieee(delta);
 }
 
 static Number get_mouse_motion_y(VmState&)
 {
-	double delta{video.mouse_dy};
-	video.mouse_dy = 0.0;
+	double delta{video.input.dy};
+	video.input.dy = 0.0;
 	return Number::from_ieee(delta);
 }
 
-static bool mouse_button_down(VmState& s, Atom button)
+static bool mouse_button_down(VmState& state, Atom button)
 {
-	const std::string& name{*slow_unbox<Symbol>(s, button)};
-	if (name == "left")
+	const std::string& name{*slow_unbox<Symbol>(state, button)};
+	for (size_t index{0}; index < std::size(MOUSE_NAMES); ++index)
 	{
-		return video.mouse_buttons[SAPP_MOUSEBUTTON_LEFT];
+		if (MOUSE_NAMES[index] == name)
+		{
+			return video.input.mouse.down(static_cast<sapp_mousebutton>(index));
+		}
 	}
-	if (name == "right")
-	{
-		return video.mouse_buttons[SAPP_MOUSEBUTTON_RIGHT];
-	}
-	if (name == "middle")
-	{
-		return video.mouse_buttons[SAPP_MOUSEBUTTON_MIDDLE];
-	}
+	JET_DIE(&state, "mouse-button-down?: unknown button '{}'", name);
+}
 
-	JET_DIE(&s, "mouse-button-down?: unknown button '{}'", name);
+static Atom dequeue_mouse_event(VmState& state)
+{
+	const dos::MouseButtons::Event* event{video.input.mouse.dequeue()};
+	return event ? button_event(state, event->down, MOUSE_NAMES[event->code]) : box(false);
 }
 
 static Atom set_window_title(VmState& s, Atom title)
@@ -843,9 +847,11 @@ void init_dos(VmState& s)
 	env.bind("dos:display-framebuffer", make_prim<display_framebuffer>(s));
 	env.bind("dos:set-palette", make_prim<set_palette>(s));
 	env.bind("dos:key-down?", make_prim<key_down>(s));
+	env.bind("dos:dequeue-key-event", make_prim<dequeue_key_event>(s));
 	env.bind("dos:get-mouse-motion-x", make_prim<get_mouse_motion_x>(s));
 	env.bind("dos:get-mouse-motion-y", make_prim<get_mouse_motion_y>(s));
 	env.bind("dos:mouse-button-down?", make_prim<mouse_button_down>(s));
+	env.bind("dos:dequeue-mouse-event", make_prim<dequeue_mouse_event>(s));
 	env.bind("dos:play-sound", make_prim<play_sound>(s));
 	env.bind("dos:stop-sound", make_prim<stop_sound>(s));
 	env.bind("dos:adlib-reset", make_prim<adlib_reset>(s));

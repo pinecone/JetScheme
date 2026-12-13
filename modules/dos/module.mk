@@ -8,3 +8,18 @@ MODULE_VENDOR_CC += vendor/ymfm/src/ymfm_pcm.cpp
 MODULE_SOKOL_LIBS := 1
 MODULE_INIT += init_dos
 MODULE_TESTS += ../modules/dos/tests/sound.ss
+
+DOS_TESTS := keyboard
+DOS_TARGETS := $(addprefix test-dos-,$(DOS_TESTS))
+DOS_TEST_DIR := $(OBJDIR)/modules/dos/tests
+MODULE_NATIVE_TESTS += $(DOS_TARGETS)
+
+.PHONY: $(DOS_TARGETS)
+$(DOS_TARGETS): test-dos-%: $(DOS_TEST_DIR)/%
+	@printf '  TEST  %s\n' '$<'
+	$(Q)$<
+
+$(addprefix $(DOS_TEST_DIR)/,$(DOS_TESTS)): $(DOS_TEST_DIR)/%: $(DOS_TEST_DIR)/%.o | check-deps
+	$(Q)$(CXX) $(LDOPT) $^ -o $@
+
+-include $(addprefix $(DOS_TEST_DIR)/,$(addsuffix .d,$(DOS_TESTS)))
