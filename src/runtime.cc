@@ -318,12 +318,9 @@ void init_number(VmState& vm)
 	env.bind("atan", make_prim<arith_unary_fun<double, ::atan>>(vm, exactly(1)));
 	env.bind("abs", make_prim<arith_unary_fun<double, jet_abs>>(vm, exactly(1)));
 	env.bind("square", make_prim<arith_unary_fun<double, jet_square>>(vm, exactly(1)));
-	env.bind(
-		"quotient",
-		make_prim<arith_binary_fun<double, jet_quotient, Number::trusted>>(vm, exactly(2)));
-	env.bind(
-		"remainder",
-		make_prim<arith_binary_fun<double, jet_remainder, Number::trusted>>(vm, exactly(2)));
+	env.bind("quotient", make_prim<arith_binary_fun<double, jet_quotient>>(vm, exactly(2)));
+	env.bind("remainder", make_prim<arith_binary_fun<double, jet_remainder>>(vm, exactly(2)));
+	env.bind("modulo", make_prim<arith_binary_fun<double, jet_modulo>>(vm, exactly(2)));
 
 	env.bind("positive?", make_prim<arith_unary_pred<double, jet_is_positive>>(vm, exactly(1)));
 	env.bind("negative?", make_prim<arith_unary_pred<double, jet_is_negative>>(vm, exactly(1)));
@@ -337,7 +334,6 @@ void init_number(VmState& vm)
 	env.bind(">", make_prim<folding_pred<std::greater<double>>>(vm, at_least(2)));
 	env.bind(">=", make_prim<folding_pred<std::greater_equal<double>>>(vm, at_least(2)));
 
-	env.bind("modulo", make_prim<arith_binary_fun<double, jet_modulo, Number::trusted>>(vm, exactly(2)));
 	env.bind("max", make_prim<folding_op<JetMax<double>, Number::trusted>>(vm, at_least(1)));
 	env.bind("min", make_prim<folding_op<JetMin<double>, Number::trusted>>(vm, at_least(1)));
 

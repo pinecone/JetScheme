@@ -70,6 +70,22 @@
 ($check (= 3.0 (quotient 7.5 2.0)))
 ($check (= 1.5 (remainder 7.5 2.0)))
 
+;; Signed zero and IEEE NaNs must have the same representation as literals
+;; and the results of the VM's arithmetic instructions.
+($check (eq? (quotient -1 2) 0))
+($check (eq? (quotient 1 -2) 0))
+($check (eq? (quotient 0 -2) 0))
+($check (eq? (remainder -6 3) 0))
+($check (eq? (remainder -7.5 -2.5) 0))
+(let ((inf (/ 1 0)) (invalid (/ 0 0)))
+  ($check (eq? (quotient inf inf) invalid))
+  ($check (eq? (remainder inf 2) invalid))
+  ($check (eq? (modulo inf 2) invalid))
+  (for-each (lambda (op)
+              ($check (eq? (op invalid 2) invalid))
+              ($check (eq? (op 2 invalid) invalid)))
+            (list quotient remainder modulo)))
+
 ;; quotient + remainder reconstruct dividend (truncation division)
 ($check (= 7 (+ (* (quotient 7 3) 3) (remainder 7 3))))
 ($check (= -7 (+ (* (quotient -7 3) 3) (remainder -7 3))))
