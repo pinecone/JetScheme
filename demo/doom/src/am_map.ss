@@ -22,6 +22,13 @@
   (set! map-scale (max map-min-scale (min (/ view-height 32) scale)))
   (set! map-unit (fixed-div 1 map-scale)))
 
+(define (resize-map!)
+  (when map-marker
+    (let ((overview? (and map-saved (= map-scale map-min-scale))))
+      (set! map-min-scale (min (fixed-div screen-width (- map-east map-west))
+                               (fixed-div view-height (- map-north map-south))))
+      (map-scale! (if overview? map-min-scale map-scale)))))
+
 (define (start-map! level)
   (unless (and map-marker (string=? map-marker (ref level 0)))
     (set! map-marker (ref level 0))
@@ -36,8 +43,7 @@
             (set! map-west (min map-west world-x)) (set! map-east (max map-east world-x))
             (set! map-south (min map-south world-y)) (set! map-north (max map-north world-y)))
           (bounds (+ offset 4)))))
-    (set! map-min-scale (min (fixed-div screen-width (- map-east map-west))
-                             (fixed-div view-height (- map-north map-south))))
+    (resize-map!)
     (map-scale! (fixed-div map-min-scale (fixed 0.7))))
   (set! map-saved #f)
   (set! map-last-x #f)
@@ -173,7 +179,8 @@
 
 (define (draw-level-map! level)
   (let* ((vertices (level-vertices level)) (lines (level-lines level))
-         (left (- map-center-x (* 160 map-unit))) (right (+ map-center-x (* 160 map-unit)))
+         (half-width (* (/ screen-width 2) map-unit))
+         (left (- map-center-x half-width)) (right (+ map-center-x half-width))
          (bottom (- map-center-y (* (/ view-height 2) map-unit))) (top (+ map-center-y (* (/ view-height 2) map-unit))))
     (define (pixel-x x) (floor (* map-scale (- x left))))
     (define (pixel-y y) (- view-height (floor (* map-scale (- y bottom)))))
@@ -200,7 +207,7 @@
         (walls (+ offset 14))))
     (map-arrow! line!)
     (when (= map-reveal 2) (map-things! level line!))
-    (setf! framebuffer (+ 160 (* (/ view-height 2) screen-width)) 96)
+    (setf! framebuffer (+ (/ screen-width 2) (* (/ view-height 2) screen-width)) 96)
     (let marks ((index 0))
       (when (< index 10)
         (let ((point (ref map-marks index)))

@@ -37,8 +37,8 @@
         (let columns ((x 80))
           (when (< x 272) (menu-patch! x (+ top 7) "M_LSCNTR") (columns (+ x 8))))
         (menu-patch! 272 (+ top 7) "M_LSRGHT")
-        (draw-text! menu-screen text (string-length text) 80 top)
-        (when editing? (draw-text! menu-screen "_" 1 (+ 80 (menu-width text)) top)))
+        (draw-text! menu-screen text (string-length text) (ui-x 80) top)
+        (when editing? (draw-text! menu-screen "_" 1 (+ (ui-x 80) (menu-width text)) top)))
       (rows (+ slot 1) (+ top 16)))))
 
 (define (slot-error! text)

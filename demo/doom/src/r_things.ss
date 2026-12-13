@@ -86,9 +86,9 @@
              (flip (cdr entry))
              (width (texture-width image))
              (tx1 (- tx (ref image 4)))
-             (x1 (floor (+ focal-length (fixed (* tx1 scale))))))
+             (x1 (floor (+ (render-center) (fixed (* tx1 scale))))))
         (when (<= x1 render-width)
-          (let ((x2 (- (floor (+ focal-length (fixed (* (+ tx1 width) scale)))) 1)))
+          (let ((x2 (- (floor (+ (render-center) (fixed (* (+ tx1 width) scale)))) 1)))
             (when (>= x2 0)
               (let* ((vx1 (max 0 x1)) (vx2 (min (- render-width 1) x2))
                      (iscale (fixed-div 1 scale))
@@ -139,8 +139,8 @@
             (setf! cols idx #f)))
         (loop (+ col 1) (+ scale step))))))
 
-(define sprite-cliptop (make-vector screen-width -2))
-(define sprite-clipbot (make-vector screen-width -2))
+(define sprite-cliptop (make-vector max-screen-width -2))
+(define sprite-clipbot (make-vector max-screen-width -2))
 
 (define (draw-sprite! spr)
   (let ((x1 (ref spr 0)) (x2 (ref spr 1)) (spr-scale (ref spr 2))

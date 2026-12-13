@@ -15,13 +15,14 @@
 (define sky-image (texture "SKY1"))
 
 (define angle-columns (make-vector 4096 0))
-(define column-angles (make-vector (+ screen-width 1) 0))
+(define column-angles (make-vector (+ max-screen-width 1) 0))
+(define (render-center) (/ render-width 2))
 (define (build-projection!)
-  (let ((focus (fixed-div focal-length (ref fine-tangents 3072))))
+  (let ((focus (fixed-div focal-length (ref fine-tangents 3072))) (center (render-center)))
     (let build ((index 0))
       (when (< index 4096)
         (let ((tangent (ref fine-tangents index)))
-          (setf! angle-columns index (max -1 (min (+ render-width 1) (ceiling (- focal-length (fixed (* tangent focus))))))))
+          (setf! angle-columns index (max -1 (min (+ render-width 1) (ceiling (- center (fixed (* tangent focus))))))))
         (build (+ index 1)))))
   (let invert ((column render-width) (index 0))
     (when (>= column 0)
@@ -37,7 +38,7 @@
   (+ extra-light (quotient (i16 sectors (+ sector 20)) 16)))
 
 (define (scale-attenuation scale)
-  (quotient (* (min 47 (floor (* scale 16))) screen-width) (* 2 render-width)))
+  (quotient (* (min 47 (floor (* scale 16))) 320) (* 4 focal-length)))
 
 (define (light-offset light attenuation)
   (or (fixed-colormap)

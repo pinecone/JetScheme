@@ -1,23 +1,20 @@
 (define status-patch (cached-resource lump))
 
 (define status-bg
-  (let ((buf (make-bytevector (* screen-width 32) 0)))
-    (blit-patch! buf #f screen-width 32 0 0 (status-patch "STBAR"))
+  (let ((buf (make-bytevector (* 320 32) 0)))
+    (blit-patch! buf #f 320 32 0 0 (status-patch "STBAR"))
     buf))
 
 (define (restore-status-bg! x y w h)
   (let rows ((row 0))
     (when (< row h)
-      (let ((src (+ x (* (+ y row) screen-width)))
-            (dst (+ x (* (+ view-height y row) screen-width))))
-        (let cols ((col 0))
-          (when (< col w)
-            (setf! framebuffer (+ dst col) (ref status-bg (+ src col)))
-            (cols (+ col 1)))))
+      (let ((src (+ x (* (+ y row) 320)))
+            (dst (+ (ui-x x) (* (+ view-height y row) screen-width))))
+        (bytevector-copy! framebuffer dst status-bg src (+ src w)))
       (rows (+ row 1)))))
 
 (define (status-icon! name left top)
-  (draw-patch! framebuffer left (+ view-height top) (status-patch name)))
+  (draw-patch! framebuffer (ui-x left) (+ view-height top) (status-patch name)))
 
 (define status-refresh? #t)
 (define old-status-nums (make-vector 11 'none))
@@ -105,7 +102,8 @@
 (define (draw-status!)
   (let ((refresh? status-refresh?))
     (when refresh?
-      (restore-status-bg! 0 0 screen-width 32)
+      (when (> screen-width 320) (tile-background! framebuffer (flat "FLOOR7_2") view-height 32))
+      (restore-status-bg! 0 0 320 32)
       (status-icon! "STARMS" 104 0)
       (status-icon! "STTPRCNT" 90 3)
       (status-icon! "STTPRCNT" 221 3)

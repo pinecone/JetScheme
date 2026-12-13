@@ -1,6 +1,8 @@
 # DOOM for JetScheme
 
-Run `./demo/doom/run` after building JetScheme. The title sequence plays the three shareware demos. Press Escape to open the menu. Choose New Game, Knee-Deep in the Dead and a skill to start E1M1.
+After building JetScheme, run `./demo/doom/run` in a window or `./demo/doom/run --fullscreen` for fullscreen. The title sequence plays the three shareware demos. Press Escape to open the menu. Choose New Game, Knee-Deep in the Dead and a skill to start E1M1.
+
+Widescreen is automatic in both modes. At 1280×800 on Steam Deck, the game renders 384×200 instead of 320×200. The view and automap show more on either side without stretching the world or changing the weapon size. Menus, the status bar and original artwork stay centered. Press `=` to expand the view to the full width, then again to hide the status bar.
 
 ## Controls
 
@@ -46,6 +48,8 @@ Options include messages, crosshair, Always Run, nine view sizes, mouse movement
 Keyboard events are processed in arrival order. The menu sees key presses before gameplay, and releases clear held keys even while the menu is open. Focus loss clears held mouse buttons and pending motion. Menus process queued mouse presses, including clicks completed between game tics. Within a display frame, keyboard events are processed before mouse buttons. Gameplay samples the final held state once per game tic, so a completed tap between tics does not produce a gameplay command, as in PureDOOM. The HUD shows level titles on the automap and four-second messages for map commands, pickups, secrets and locked doors.
 
 ## Implementation
+
+The renderer keeps 200 rows and accounts for the VGA pixel aspect ratio by rounding `240 × output width / output height` to the nearest even width, limited to 320–854 columns. Each screen size retains its original focal length. Resizing during a screen melt takes effect on the next ordinary game tic.
 
 Scheme selects sounds through three logical channels and mixes up to eight sound effects into 512-frame blocks of signed 16-bit stereo PCM at 11,025 Hz. Positional sounds use distance and direction at sound start. The display loop feeds the stream. The `dos` module requests callbacks of 512 **device** frames, about 11.6 ms at 44.1 kHz. If audio setup fails, it retries once with Sokol’s default buffer size. One 512-frame **source** block lasts about 46.4 ms.
 

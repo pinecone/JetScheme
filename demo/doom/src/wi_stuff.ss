@@ -16,7 +16,7 @@
     (vector kills items secrets)))
 
 (define (wi-patch! name left top)
-  (draw-patch! framebuffer left top (status-patch name)))
+  (draw-patch! framebuffer (ui-x left) top (status-patch name)))
 
 (define (wi-heading! number entering?)
   (define (center! name top)
@@ -77,7 +77,7 @@
       (let init ((left 10))
         (when (> left 0) (misc-random!) (init (- left 1)))))
     (define (draw!)
-      (wi-patch! "WIMAP0" 0 0)
+      (draw-page! framebuffer (status-patch "WIMAP0"))
       (if (<= step 10) (wi-stats! page counts) (wi-next! page next secret? wi-pointer?)))
     (define (count! index amount)
       (setf! counts index (min (ref goals index) (+ (ref counts index) amount)))

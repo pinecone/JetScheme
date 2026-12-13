@@ -1,4 +1,4 @@
-;; Parent, origin, remembered selection, hotkeys, item patches, heading patches.
+;; Parent, origin, remembered selection, hotkeys, item patches, heading patches or full page.
 (define main-menu
   (vector #f 97 64 0 '#(n o l s r q) '#("M_NGAME" "M_OPTION" "M_LOADG" "M_SAVEG" "M_RDTHIS" "M_QUITG")
           '((94 2 "M_DOOM"))))
@@ -7,12 +7,12 @@
 (define skill-menu
   (vector episode-menu 48 63 2 '#(i h h u n) '#("M_JKILL" "M_ROUGH" "M_HURT" "M_ULTRA" "M_NMARE")
           '((96 14 "M_NEWG") (54 38 "M_SKILL"))))
-(define help-one (vector main-menu 280 185 0 '#(#f) '#() '((0 0 "HELP1"))))
-(define help-two (vector help-one 330 175 0 '#(#f) '#() '((0 0 "HELP2"))))
+(define help-one (vector main-menu 280 185 0 '#(#f) '#() "HELP1"))
+(define help-two (vector help-one 330 175 0 '#(#f) '#() "HELP2"))
 (define menu #f)
 (define menu-row 0)
 (define prompt #f)
-(define menu-screen (make-bytevector 64000 0))
+(define menu-screen (make-bytevector (bytevector-length framebuffer) 0))
 
 (include "m_options.ss")
 (include "m_defaults.ss")
@@ -27,20 +27,23 @@
     (let line ((remaining lines) (top (- 100 (quotient (* height (length lines)) 2))))
       (when (pair? remaining)
         (let* ((text (car remaining)) (count (string-length text)))
-          (draw-text! menu-screen text count (- 160 (quotient (menu-width text) 2)) top))
+          (draw-text! menu-screen text count (- (/ screen-width 2) (quotient (menu-width text) 2)) top))
         (line (cdr remaining) (+ top height))))))
 
 ;; Keep overlays out of the persistent status bar and uncovered viewport pixels.
 (define (menu-frame tic pause-y)
   (if (not (or menu pause-y)) framebuffer
-      (begin
-        (bytevector-copy! menu-screen 0 framebuffer 0 64000)
-        (when pause-y (menu-patch! 126 pause-y "M_PAUSE"))
+      (let* ((headings (and menu (ref menu 6))) (page? (and (not prompt) (string? headings))))
+        (if page?
+            (draw-page! menu-screen (status-patch headings))
+            (begin
+              (bytevector-copy! menu-screen 0 framebuffer 0 (bytevector-length framebuffer))
+              (when pause-y (menu-patch! 126 pause-y "M_PAUSE"))))
         (when menu
           (if prompt
               (draw-prompt! (cdr prompt))
               (let ((x (ref menu 1)) (y (ref menu 2)) (items (ref menu 5)))
-                (for-each (lambda (heading) (apply menu-patch! heading)) (ref menu 6))
+                (unless page? (for-each (lambda (heading) (apply menu-patch! heading)) headings))
                 (if (or (eq? menu save-menu) (eq? menu load-menu)) (draw-slots!) (draw-options!))
                 (let draw ((index 0))
                   (when (< index (vector-length items))

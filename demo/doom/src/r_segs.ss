@@ -1,7 +1,7 @@
 ;; An empty vertical opening still participates in horizontal interpolation.
 ;; Only solid walls invert the interval and split subsequent wall ranges.
-(define opening-top (make-bytevector screen-width 0))
-(define opening-bottom (make-bytevector screen-width view-height))
+(define opening-top (make-bytevector max-screen-width 0))
+(define opening-bottom (make-bytevector max-screen-width view-height))
 (define open-columns 0)
 
 (define view-bam 0)

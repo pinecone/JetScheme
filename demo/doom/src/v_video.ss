@@ -1,7 +1,37 @@
+;; Cap transient window aspect ratios during resizing at 32:9.
+(define max-screen-width 854)
 (define screen-width 320)
 (define screen-height 200)
 (define view-height (- screen-height 32))
 (define framebuffer (make-bytevector (* screen-width screen-height) 0))
+
+(define (output-columns width height)
+  (max 320 (min max-screen-width (* 2 (round (/ (* 120 width) height))))))
+
+(define (ui-x x) (+ x (/ (- screen-width 320) 2)))
+
+(define (resize-image pixels width)
+  (let* ((image (make-bytevector (* width screen-height) 0))
+         (count (min width screen-width)))
+    (let rows ((row 0) (src (/ (- screen-width count) 2)) (dst (/ (- width count) 2)))
+      (when (< row screen-height)
+        (bytevector-copy! image dst pixels src (+ src count))
+        (rows (+ row 1) (+ src screen-width) (+ dst width))))
+    image))
+
+(define (tile-background! screen tile first-row rows)
+  (let loop ((row 0))
+    (when (< row rows)
+      (let ((src (* 64 (modulo row 64))) (dst (* (+ first-row row) screen-width)))
+        (let columns ((x 0))
+          (when (< x screen-width)
+            (bytevector-copy! screen (+ dst x) tile src (+ src (min 64 (- screen-width x))))
+            (columns (+ x 64)))))
+      (loop (+ row 1)))))
+
+(define (draw-page! screen patch)
+  (when (> screen-width 320) (bytevector-fill! screen 0 (bytevector-length screen) 0))
+  (draw-patch! screen (ui-x 0) 0 patch))
 
 (define (dos-palette palettes number)
   ;; dos:set-palette accepts VGA DAC values, not PLAYPAL's eight-bit channels.

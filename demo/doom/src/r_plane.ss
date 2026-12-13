@@ -1,5 +1,5 @@
 (define plane-slopes (make-vector screen-height 0))
-(define distance-scale (make-vector screen-width 0))
+(define distance-scale (make-vector max-screen-width 0))
 (define (build-plane-tables!)
   (let rows ((row 0))
     (when (< row render-height)

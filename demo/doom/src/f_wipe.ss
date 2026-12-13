@@ -1,8 +1,8 @@
 ;; The destination is stable while the wipe runs. Only the displayed copy
 ;; changes, so it never becomes the renderer's backing store.
 (define (make-melt screen destination)
-  (let ((source (bytevector-copy screen 0 64000)) (positions (make-vector 160 0)))
-    ;; wipe_initMelt initializes 320 columns, but wipe_doMelt uses pairs of pixels.
+  (let ((source (bytevector-copy screen 0 (bytevector-length screen))) (positions (make-vector 160 0)))
+    ;; Keep PureDOOM's 320 RNG draws and 160 independently timed strips at every width.
     (let init ((index 0) (previous 0))
       (when (< index 320)
         (let* ((random (misc-random!))
@@ -11,18 +11,17 @@
           (when (< index 160) (setf! positions index row))
           (init (+ index 1) row))))
     (lambda ()
-      (let advance ((index 0) (done? #t))
+      (let advance ((index 0) (left 0) (done? #t))
         (if (= index 160) done?
-            (let ((row (ref positions index)))
+            (let ((row (ref positions index)) (right (quotient (* (+ index 1) screen-width) 160)))
               (cond ((< row 0) (setf! positions index (+ row 1)))
                     ((< row 200)
                      (let ((next (min 200 (+ row (if (< row 16) (+ row 1) 8)))))
                        (setf! positions index next)
-                       (let draw ((y row) (offset (+ (* index 2) (* row 320))))
+                       (let draw ((y row) (offset (+ left (* row screen-width))))
                          (when (< y 200)
                            (let ((bytes (if (< y next) destination source))
-                                 (from (if (< y next) offset (- offset (* next 320)))))
-                             (setf! screen offset (ref bytes from))
-                             (setf! screen (+ offset 1) (ref bytes (+ from 1))))
-                           (draw (+ y 1) (+ offset 320)))))))
-              (advance (+ index 1) (and done? (= row 200)))))))))
+                                 (from (if (< y next) offset (- offset (* next screen-width)))))
+                             (bytevector-copy! screen offset bytes from (+ from (- right left))))
+                           (draw (+ y 1) (+ offset screen-width)))))))
+              (advance (+ index 1) right (and done? (= row 200)))))))))

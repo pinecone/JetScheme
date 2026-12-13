@@ -24,8 +24,8 @@
   (define (slice! source start width offset)
     (let ((patch (status-patch source)))
       (blit-columns! menu-screen #f screen-width screen-height
-                     (- (+ x offset) start (i16 patch 4)) (- y (i16 patch 6)) patch start (+ start width))))
-  (cond ((string? name) (draw-patch! menu-screen x y (status-patch name)))
+                     (- (+ (ui-x x) offset) start (i16 patch 4)) (- y (i16 patch 6)) patch start (+ start width))))
+  (cond ((string? name) (draw-patch! menu-screen (ui-x x) y (status-patch name)))
         (name (for-each (lambda (slice) (apply slice! slice)) (cdr (assoc name option-labels))))))
 
 (define crosshair? #f)
