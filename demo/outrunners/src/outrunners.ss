@@ -357,7 +357,7 @@
           (if (replay-finished? replay)
               (begin (when dump-pcm (close-output-port dump-pcm)) (display (ref replay 'steps)) (newline))
               (loop)))
-        (dos:frame-loop "OutRunners Japan" width 224 (if (or wide? (eq? mode 'crt)) 'arcade 'none) #f frame))))
+        (dos:frame-loop "OutRunners Japan" width 224 (if (or wide? (eq? mode 'crt)) 'arcade 'none) #t frame))))
 
 (unless (<= 2 (vector-length argv) 4)
   (error "usage: outrunners.ss orunnersj.zip orunners.zip [none|crt|wide [record-prefix] | once | headless [dump-prefix]]"))

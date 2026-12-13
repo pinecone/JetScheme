@@ -4,6 +4,23 @@
 (include "../src/surface.ss")
 (include "../src/video.ss")
 
+(define (check-rgb555-table shadow?)
+  (let ((actual (make-bytevector (* 65536 4) 0))
+        (expected (make-bytevector (* 65536 4) 255)))
+    (let loop ((word 0))
+      (when (< word 65536)
+        (let ((offset (* word 4))
+              (rgb (if shadow? (quotient (bitwise-and word 31710) 2) word)))
+          (setf! expected offset (* 8 (bitwise-and rgb 31)))
+          (setf! expected (+ offset 1) (* 8 (bitwise-and (arithmetic-shift rgb -5) 31)))
+          (setf! expected (+ offset 2) (* 8 (bitwise-and (arithmetic-shift rgb -10) 31)))
+          (write-race-color! actual offset word shadow?))
+        (loop (+ word 1))))
+    ($check (equal? actual expected))))
+
+(check-rgb555-table #f)
+(check-rgb555-table #t)
+
 (define roms (load-roms (ref argv 0) (ref argv 1)))
 (define art (read-race-art roms))
 (define view (make-race-view art 0))
