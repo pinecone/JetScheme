@@ -12,7 +12,7 @@
                (part (SpritePart flags size address 0 (bitwise-and height 1023)
                                  (bitwise-and width 1023) 0 0 #f)))
           (setf! parts index (GridRectangle part palette (+ x (* 8 index)) y
-                                           (ref part 'width) (ref part 'height) #f)))
+                                           (ref part 'width) (ref part 'height) #f 1.0)))
         (loop (+ index 1))))
     (GridBatch 414 parts)))
 
@@ -174,7 +174,7 @@
               (let* ((part (ref (read-sprite-frame roms 3 (ref digit 'value)) 0))
                      (color (rom-u16 program (sprite-palette-list program 64)))
                      (rect (GridRectangle part color (- 9 (* 18 index)) -205
-                                          (quotient (* scale (ref part 'width)) 256) (ref part 'height) #f)))
+                                          (quotient (* scale (ref part 'width)) 256) (ref part 'height) #f 1.0)))
                 (set! batches (cons (GridBatch 414 (vector rect)) batches))))
             (loop (+ index 1) (quotient remaining 10) batches))))))
 

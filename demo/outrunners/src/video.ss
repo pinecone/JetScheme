@@ -335,6 +335,7 @@
                  (sx-scale (/ src-w width))
                  (inv-sy-scale (/ height lines))
                  (inv-sx-scale (/ width src-w))
+                 (alpha (ref draw 'alpha))
                  (fixed-sprio (and (not indirect?) (sprite-prio color))))
             (when (and (< y-start y-end) (positive? x-count))
               (let y-loop ((y y-start))
@@ -359,7 +360,7 @@
                       (let row-loop ((row r0))
                         (when (< row r1)
                           (let* ((wy (* (- (min (+ row 1) sy1) (max row sy0)) inv-sy-scale))
-                                 (w-full (* wy inv-sx-scale))
+                                 (w-full (* wy inv-sx-scale alpha))
                                  (row-len (decode-sprite-row! row-buffer source base mask ram
                                                               (+ (ref part 'address) (* stride row))
                                                               stride per-word byte? indirect? table color marker transparent)))

@@ -197,7 +197,7 @@
           (setf! rectangles index
                  (GridRectangle part (rom-u16 program (+ colors (* 2 index)))
                                 (+ x (scaled (ref part 'x))) (+ y (scaled (ref part 'y)))
-                                (scaled (ref part 'width)) (scaled (ref part 'height)) #t)))
+                                (scaled (ref part 'width)) (scaled (ref part 'height)) #t 1.0)))
         (loop (+ index 1))))
     (GridBatch depth rectangles)))
 
@@ -261,15 +261,19 @@
 
 ;; 0xf9bc and 0xfceb use separate signed shift and descriptor tables.
 ;; Each variant starts three four-byte units after the preceding one.
-(define (grid-scenery-parts data object base scale paired?)
-  (let* ((group (ref object 'group)) (row (* 4 (ref group 'field45)))
-         (index (quotient (min scale 4095) 32))
-         (variant (ref data (+ (- (rom-u32 data (+ 366796 row)) 1048576) index)))
+(define (grid-scenery-variant-parts data object base variant paired?)
+  (let* ((group (ref object 'group))
          (descriptor (+ (ref base 'descriptor) (* 3 variant)))
          (flags (bitwise-xor (ref base 'flags) (bitwise-and 192 (ref group 'flags))))
          (part (sprite-part data flags descriptor 0 0)))
     (if paired? (vector part (sprite-part data (bitwise-xor flags 67) descriptor 0 0))
         (vector part))))
+
+(define (grid-scenery-parts data object base scale paired?)
+  (let* ((group (ref object 'group)) (row (* 4 (ref group 'field45)))
+         (index (quotient (min scale 4095) 32))
+         (variant (ref data (+ (- (rom-u32 data (+ 366796 row)) 1048576) index))))
+    (grid-scenery-variant-parts data object base variant paired?)))
 
 ;; The address comparison is on the low halfword alone. Current art,
 ;; palette and bucket survive even when the companion uses midpoints.
@@ -277,7 +281,8 @@
   (let* ((parts (ref batch 'parts)) (part (ref (ref parts 0) 'part))
          (old (and previous (ref previous 'parts))))
     (define (address shape) (bitwise-and 65535 (ref shape 'address)))
-    (if (or (not old) (not (= (address part) (address (ref (ref old 0) 'part)))))
+    (if (or (not old) (not (= (vector-length parts) (vector-length old)))
+            (not (= (address part) (address (ref (ref old 0) 'part)))))
         batch
         (let ((result (make-vector (vector-length parts) #f)))
           (let loop ((index 0))
@@ -287,7 +292,7 @@
                   (* 0.5 (+ (ref rect field) (ref prior field))))
                 (setf! result index (GridRectangle (ref rect 'part) (ref rect 'palette)
                                                    (mid 'x) (mid 'y) (mid 'width) (mid 'height)
-                                                   (ref rect 'subpixel?))))
+                                                   (ref rect 'subpixel?) (ref rect 'alpha))))
               (loop (+ index 1))))
           (GridBatch (ref batch 'depth) result)))))
 
@@ -307,19 +312,50 @@
                 (fy (+ (ref point 'fy) (fproject (ref object 'y)))))
            (and (or paired? (and (<= -480 x 480) (<= -352 y 128)))
                 (let* ((size (arithmetic-shift scale (ref object 'field44)))
-                       (parts (grid-scenery-parts data object base size paired?))
                        (row (* 4 (ref (ref object 'group) 'field45)))
-                       (table (- (rom-u32 data (+ 367356 row)) 1048576))
-                       (shift (rom-i8 data (+ table (quotient (min size 4095) 32))))
-                       (fzoom (* scale (expt 2.0 (+ (ref object 'field44) shift)))))
-                  (define (dimension field)
-                    (min 1023.0 (/ (* fzoom (ref (ref parts 0) field)) 256.0)))
-                  (define (rect index across)
-                    (GridRectangle (ref parts index) palette across fy (dimension 'width) (dimension 'height) #t))
+                       (vtable (- (rom-u32 data (+ 366796 row)) 1048576))
+                       (stable (- (rom-u32 data (+ 367356 row)) 1048576))
+                       (index (quotient (min size 4095) 32))
+                       (v0 (ref data (+ vtable index)))
+                       (span (max 2 (quotient index 3)))
+                       (limit (min 127 (+ index span)))
+                       (next-idx (let find ((i (+ index 1)))
+                                   (cond ((> i limit) #f)
+                                         ((not (= (ref data (+ vtable i)) v0)) i)
+                                         (else (find (+ i 1))))))
+                       (v1 (if next-idx (ref data (+ vtable next-idx)) v0))
+                       (blend (if next-idx
+                                  (let* ((thresh (* next-idx 32))
+                                         (band (* span 32.0))
+                                         (t (/ (- size (- thresh band)) band)))
+                                    (max 0.0 (min 1.0 t)))
+                                  0.0))
+                       (parts0 (grid-scenery-variant-parts data object base v0 paired?))
+                       (shift0 (rom-i8 data (+ stable index)))
+                       (fzoom0 (* scale (expt 2.0 (+ (ref object 'field44) shift0))))
+                       (w0 (min 1023.0 (/ (* fzoom0 (ref (ref parts0 0) 'width)) 256.0)))
+                       (h0 (min 1023.0 (/ (* fzoom0 (ref (ref parts0 0) 'height)) 256.0)))
+                       (fx-other (- (ref point 'fx) fdistance)))
+                  (define (make-rect parts idx across w h alpha)
+                    (GridRectangle (ref parts idx) palette across fy w h #t alpha))
                   (GridBatch (ref point 'priority)
-                    (if paired?
-                        (vector (rect 0 fx) (rect 1 (- (ref point 'fx) fdistance)))
-                        (vector (rect 0 fx))))))))))
+                    (if (<= blend 0.0)
+                        (if paired?
+                            (vector (make-rect parts0 0 fx w0 h0 1.0)
+                                    (make-rect parts0 1 fx-other w0 h0 1.0))
+                            (vector (make-rect parts0 0 fx w0 h0 1.0)))
+                        (let* ((parts1 (grid-scenery-variant-parts data object base v1 paired?))
+                               (shift1 (rom-i8 data (+ stable next-idx)))
+                               (fzoom1 (* scale (expt 2.0 (+ (ref object 'field44) shift1))))
+                               (w1 (min 1023.0 (/ (* fzoom1 (ref (ref parts1 0) 'width)) 256.0)))
+                               (h1 (min 1023.0 (/ (* fzoom1 (ref (ref parts1 0) 'height)) 256.0))))
+                          (if paired?
+                              (vector (make-rect parts0 0 fx w0 h0 1.0)
+                                      (make-rect parts1 0 fx w1 h1 blend)
+                                      (make-rect parts0 1 fx-other w0 h0 1.0)
+                                      (make-rect parts1 1 fx-other w1 h1 blend))
+                              (vector (make-rect parts0 0 fx w0 h0 1.0)
+                                      (make-rect parts1 0 fx w1 h1 blend))))))))))))
 
 ;; 0xf579: advance animation frame, looping on -1 (0xffffffff) or stopping on 0.
 (define (advance-grid-animation! roms object target)

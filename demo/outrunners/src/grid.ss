@@ -63,7 +63,7 @@
                   (advance-passenger-frame roms number (ref prior 'passenger) body)))))
 (define GridSprites (struct 'GridSprites '(shot entry clips hud scenery titles)))
 (define GridBatch (struct 'GridBatch '(depth parts)))
-(define GridRectangle (struct 'GridRectangle '(part palette x y width height subpixel?)))
+(define GridRectangle (struct 'GridRectangle '(part palette x y width height subpixel? alpha)))
 (define GridRenderer (struct 'GridRenderer '(view projection profile rows sprite-rotation)))
 
 ;; 0x12375 projects a twelve-sample chord onto the horizontal plane
@@ -322,9 +322,11 @@
                   (lambda (draw index)
                     (let ((rect (ref parts index)))
                       (if (and (ref rect 'subpixel?) (not center-only?))
-                          (set-sprite-subpixel-rectangle! draw (ref rect 'part) (ref rect 'palette)
-                                                          (ref rect 'x) (ref rect 'y)
-                                                          (ref rect 'width) (ref rect 'height))
+                          (begin
+                            (set-sprite-subpixel-rectangle! draw (ref rect 'part) (ref rect 'palette)
+                                                            (ref rect 'x) (ref rect 'y)
+                                                            (ref rect 'width) (ref rect 'height))
+                            (setf! draw 'alpha (ref rect 'alpha)))
                           (set-sprite-rectangle! draw (ref rect 'part) (ref rect 'palette)
                                                  (floor (ref rect 'x)) (floor (ref rect 'y))
                                                  (floor (ref rect 'width)) (floor (ref rect 'height))))

@@ -69,7 +69,7 @@
 
 ;; A group is contiguous in sprite RAM. Its final jump links to the old
 ;; head of the depth bucket. Parts within one group retain emission order.
-(define SpriteDraw (struct 'SpriteDraw '(part palette x y width height next center-only? subpixel?)))
+(define SpriteDraw (struct 'SpriteDraw '(part palette x y width height next center-only? subpixel? alpha)))
 (define SpriteLayer (struct 'SpriteLayer '(art buckets draws used pixels bottom viewport row-buffer)))
 
 (define (make-sprite-layer art)
@@ -79,7 +79,7 @@
   (let ((draws (make-vector 639 #f)))
     (let loop ((index 0))
       (when (< index 639)
-        (setf! draws index (SpriteDraw #f 0 0 0 0 0 #f #f #f))
+        (setf! draws index (SpriteDraw #f 0 0 0 0 0 #f #f #f 1.0))
         (loop (+ index 1))))
     ;; 0x9da3 links rejected local cars at 448, beyond the 416 scanned heads.
     (SpriteLayer art (make-vector 449 #f) draws 0
@@ -103,6 +103,7 @@
   (setf! draw 'part part)
   (setf! draw 'center-only? #f)
   (setf! draw 'subpixel? #f)
+  (setf! draw 'alpha 1.0)
   (setf! draw 'palette palette)
   (setf! draw 'x x)
   (setf! draw 'y y)
@@ -113,6 +114,7 @@
   (setf! draw 'part part)
   (setf! draw 'center-only? #f)
   (setf! draw 'subpixel? #t)
+  (setf! draw 'alpha 1.0)
   (setf! draw 'palette palette)
   (setf! draw 'x x)
   (setf! draw 'y y)
