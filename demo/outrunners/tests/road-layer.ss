@@ -2,6 +2,7 @@
 (include "../src/course.ss")
 (include "../src/projection.ss")
 (include "../src/surface.ss")
+(include "../src/viewport.ss")
 (include "../src/road-layer.ss")
 
 (define roms (load-roms (ref argv 0) (ref argv 1)))

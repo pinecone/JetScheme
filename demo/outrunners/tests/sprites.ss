@@ -1,4 +1,5 @@
 (include "../src/roms.ss")
+(include "../src/viewport.ss")
 (include "../src/sprites.ss")
 
 (define roms (load-roms (ref argv 0) (ref argv 1)))
@@ -89,7 +90,7 @@
 ($check (= 36866 (ref pixels 2)))
 ($check (= 65535 (ref pixels 3)))
 
-(let* ((wide (make-sprite-layer-in art 358)) (expanded (ref wide 'pixels))
+(let* ((wide (make-sprite-layer-in art wide-viewport)) (expanded (ref wide 'pixels))
        (part (SpritePart 1034 260 0 0 1 16 0 0 0)))
   (draw-sprite! wide (SpriteDraw part 0 -21 0 16 1 #f #f))
   (draw-sprite! wide (SpriteDraw part 0 337 0 16 1 #f #f))

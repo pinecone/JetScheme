@@ -34,7 +34,7 @@
   ($check (= 232 (ref camera 'pitch)))
   ($check (= 941 (grid-body-number program 0 (ref camera 'pitch) 0 #f)))
   (let ((entry (GridEntry (grid-car position 0 941 4) #f #f (idle-grid-wheels))))
-    ($check (= 286720 (bytevector-length (draw-grid! renderer window shot entry)))))
+    ($check (= 286720 (bytevector-length (ref (draw-grid! renderer window shot entry) 'pixels)))))
   (let* ((sprites (ref view 'sprites)) (buckets (ref sprites 'buckets))
          (body (ref buckets 394)) (first (ref body 'next)) (second (ref first 'next)))
     ($check (not (ref buckets 361)))

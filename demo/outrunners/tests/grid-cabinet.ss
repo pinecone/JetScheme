@@ -162,9 +162,9 @@
     ($check (ref vb3 'rows))
     ($check (not (null? (ref (ref va3 'root) 'scenery))))
     ($check (= 286720 (bytevector-length
-                        (draw-grid-publication! (ref cabinet 'renderer) va3))))
+                        (ref (draw-grid-publication! (ref cabinet 'renderer) va3) 'pixels))))
     ($check (= 286720 (bytevector-length
-                        (draw-grid-publication! (ref cabinet 'renderer) vb3))))))
+                        (ref (draw-grid-publication! (ref cabinet 'renderer) vb3) 'pixels))))))
 
 ;; 0x3f8da consumes one command per player interrupt. The idle interrupt
 ;; addresses the other seat, even with commands waiting behind the first.
@@ -207,7 +207,8 @@
             ($check (= (ref samples 'body) body))
             (when (= age 9)
               ($check (= (ref samples 'frame) 10))
-              ($check (= 286720 (bytevector-length (draw-grid-publication! (ref cabinet 'renderer) publication)))))))
+              ($check (= 286720 (bytevector-length
+                                  (ref (draw-grid-publication! (ref cabinet 'renderer) publication) 'pixels)))))))
         (when (< age duration) (loop (+ walk 1)))))
     ($check (equal? (reverse commands) sounds))
     ($check (eq? airborne? (= body 1269)))
@@ -288,12 +289,12 @@
       ($check (= 23454 (ref old-palette 4107)))
       ($check (= 1234 (ref (ref current 'palette) 4107)))
       ($check (not (eq? (ref old-pages 0) (ref (ref current 'road-pages) 0))))
-      (draw-grid-publication! renderer a)
-      (let ((frame (bytevector-copy (ref view 'pixels) 0 286720)))
-        (draw-grid-publication! renderer b)
-        ($check (not (equal? frame (ref view 'pixels))))
+      (let* ((frame (draw-grid-publication! renderer a)) (pixels (ref frame 'pixels))
+             (saved (bytevector-copy pixels 0 286720)))
+        ($check (eq? frame (draw-grid-publication! renderer b)))
+        ($check (not (equal? saved pixels)))
         (draw-grid-publication! renderer a)
-        ($check (equal? frame (ref view 'pixels)))))))
+        ($check (equal? saved pixels))))))
 
 ;; 0x1815e: section 7 starts 256 samples into the growth curve. Mode 10
 ;; interpolates the anchor before adding the three signed part offsets.

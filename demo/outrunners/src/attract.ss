@@ -222,10 +222,10 @@
 
 ;; 0x8cc states 2..5. The ten destination records rotate independently
 ;; of the eight cars; 0x271f shows three destinations on each visit.
-(define AttractLoop (struct 'AttractLoop '(art sections records phase tick car scene cabinet input publication record width)))
+(define AttractLoop (struct 'AttractLoop '(art sections records phase tick car scene cabinet input publication record viewport)))
 
-(define (make-attract-loop art sections records width)
-  (AttractLoop art sections records 'title 0 0 (make-attract-scene art 0 #f) #f (make-driver-input) #f 0 width))
+(define (make-attract-loop art sections records viewport)
+  (AttractLoop art sections records 'title 0 0 (make-attract-scene art 0 #f) #f (make-driver-input) #f 0 viewport))
 
 (define (leave-attract! loop)
   (setf! loop 'phase 'playing)
@@ -246,7 +246,7 @@
 (define (start-attract-demo! loop)
   (let* ((art (ref loop 'art)) (roms (ref art 'roms)) (program (ref roms 'program))
          (record (+ 14144 (* 2 (ref loop 'car)))) (section (ref program record))
-         (renderer (make-grid-renderer (make-race-view-in art section (ref loop 'width))))
+         (renderer (make-grid-renderer (make-race-view-in art section (ref loop 'viewport))))
          (window (make-road-window roms (ref loop 'sections) section 1))
          (scroll (BackgroundScroll 0 0)))
     (setf! loop 'input (make-driver-input))

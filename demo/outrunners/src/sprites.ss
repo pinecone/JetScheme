@@ -70,19 +70,20 @@
 ;; A group is contiguous in sprite RAM. Its final jump links to the old
 ;; head of the depth bucket. Parts within one group retain emission order.
 (define SpriteDraw (struct 'SpriteDraw '(part palette x y width height next center-only?)))
-(define SpriteLayer (struct 'SpriteLayer '(art buckets draws used pixels bottom width)))
+(define SpriteLayer (struct 'SpriteLayer '(art buckets draws used pixels bottom viewport)))
 
 (define (make-sprite-layer art)
-  (make-sprite-layer-in art 320))
+  (make-sprite-layer-in art native-viewport))
 
-(define (make-sprite-layer-in art width)
+(define (make-sprite-layer-in art viewport)
   (let ((draws (make-vector 639 #f)))
     (let loop ((index 0))
       (when (< index 639)
         (setf! draws index (SpriteDraw #f 0 0 0 0 0 #f #f))
         (loop (+ index 1))))
     ;; 0x9da3 links rejected local cars at 448, beyond the 416 scanned heads.
-    (SpriteLayer art (make-vector 449 #f) draws 0 (make-vector (* width 224) 65535) #f width)))
+    (SpriteLayer art (make-vector 449 #f) draws 0
+                 (make-vector (* (ref viewport 'width) raster-height) 65535) #f viewport)))
 
 (define (clear-sprite-layer! layer)
   (define (fill! items value)
@@ -170,8 +171,10 @@
          (flip-x? (positive? (bitwise-and flags 64)))
          (flip-y? (positive? (bitwise-and flags 128)))
          (transparent (if byte? 2032 2047))
-         (pitch (ref layer 'width)) (margin (quotient (- pitch 320) 2))
-         (clip-margin (if (ref draw 'center-only?) 0 margin))
+         (viewport (ref layer 'viewport))
+         (pitch (ref viewport 'width)) (inset (ref viewport 'inset))
+         (clip-inset (if (ref draw 'center-only?) 0 inset))
+         (clip-left (- clip-inset)) (clip-right (+ native-raster-width clip-inset))
          (left (sprite-origin (ref draw 'x) (if (zero? (bitwise-and flags 16)) 0 (rom-u16 program 69236))
                               width (bitwise-and flags 3)))
          (top (sprite-origin (ref draw 'y) (if (zero? (bitwise-and flags 32)) 0 (rom-u16 program 69234))
@@ -179,7 +182,7 @@
     ;; The last pen of each source word can end a line even when scaling
     ;; drops it. Interior pens of the same value are ordinary colors.
     (define (draw-line! y address step)
-      (let ((row-base (+ (* y pitch) margin)) (exclude-origin? (and bottom (zero? y)))
+      (let ((row-base (+ (* y pitch) inset)) (exclude-origin? (and bottom (zero? y)))
             (last-col (- per-word 1)) (x0 (if flip-x? (+ left width -1) left))
             (x-dir (if flip-x? -1 1)))
         (let loop ((word 0) (column 0) (dx 0) (fraction 0))
@@ -198,7 +201,7 @@
                           ((< acc 65536)
                            (when (and (not (= pen skip)) (or indirect? (not (zero? pen))))
                              (let ((x (+ x0 (* x-dir dest-x))))
-                               (when (and (<= (- clip-margin) x) (< x (+ 320 clip-margin)) (not (and exclude-origin? (zero? x))))
+                               (when (and (<= clip-left x) (< x clip-right) (not (and exclude-origin? (zero? x))))
                                  (let ((value (if indirect?
                                                   (let* ((index (if byte? (quotient pen 16) pen))
                                                          (entry (rom-u16 ram (+ table (* index 2)))))
@@ -213,13 +216,13 @@
                            (loop (+ word 1) 0 dest-x (- acc 65536)))))))))))
 
     (when (and (positive? width) (positive? height) (positive? stride) (positive? lines)
-               (< left (+ 320 clip-margin)) (> (+ left width) (- clip-margin)))
+               (< left clip-right) (> (+ left width) clip-left))
       (let ((step (quotient (* 65536 stride per-word) width))
             (vertical (quotient (* 65536 lines) height)))
         (let loop ((dy 0))
           (when (< dy height)
             (let ((y (+ top (if flip-y? (- height 1 dy) dy))))
-              (when (and (<= 0 y) (< y 224) (or (not bottom) (<= y bottom)))
+              (when (and (<= 0 y) (< y raster-height) (or (not bottom) (<= y bottom)))
                 (draw-line! y (+ (ref part 'address) (* stride (quotient (* dy vertical) 65536))) step)))
             (loop (+ dy 1))))))))
 

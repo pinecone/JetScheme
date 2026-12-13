@@ -1,3 +1,4 @@
+(include "viewport.ss")
 (include "road-layer.ss")
 (include "palette.ss")
 (include "sprites.ss")
@@ -5,39 +6,29 @@
 (define RaceArt (struct 'RaceArt '(roms road sprites)))
 (define RaceVideo (struct 'RaceVideo '(palette panorama panorama-bank road-pages offset)))
 (define RaceView
-  (struct 'RaceView '(art palette panorama panorama-bank background road sprites pixels width
+  (struct 'RaceView '(art palette panorama panorama-bank background road sprites frame
                       turn animation fades fade-index lane-palette destination-fades palette-cycles timed-fades panorama-sprites published)))
 (include "panorama.ss")
 (define BackgroundScroll (struct 'BackgroundScroll '(x y)))
-
-;; Copy the common rectangle without touching columns outside it.
-(define (copy-rgba-center! dest dest-width source source-width)
-  (let* ((width (min dest-width source-width)) (bytes (* 4 width))
-         (dest-offset (* 2 (- dest-width width))) (source-offset (* 2 (- source-width width))))
-    (let rows ((y 0))
-      (when (< y 224)
-        (let ((start (+ source-offset (* 4 y source-width))))
-          (bytevector-copy! dest (+ dest-offset (* 4 y dest-width)) source start (+ start bytes)))
-        (rows (+ y 1))))))
 
 (define (read-race-art roms)
   (RaceArt roms (read-road-art roms) (make-sprite-art roms)))
 
 (define (make-layer-view art section palette panorama bank)
-  (make-layer-view-in art section palette panorama bank 320))
+  (make-layer-view-in art section palette panorama bank native-viewport))
 
-(define (make-layer-view-in art section palette panorama bank width)
-  (let ((count (* width 224)))
+(define (make-layer-view-in art section palette panorama bank viewport)
+  (let ((count (* (ref viewport 'width) raster-height)))
     (RaceView art palette panorama bank (make-vector count #f)
-              (make-road-layer-in (ref art 'road) section width) (make-sprite-layer-in (ref art 'sprites) width)
-              (make-bytevector (* count 4) 0) width #f #f '() 0 #f '() '() '() '() #f)))
+              (make-road-layer-in (ref art 'road) section viewport) (make-sprite-layer-in (ref art 'sprites) viewport)
+              (make-rgba-frame viewport) #f #f '() 0 #f '() '() '() '() #f)))
 
 ;; Section is the header number, not the directory slot (31 aliases 30).
 ;; 0x17858: tile bank for the section's panorama is at 0x17e15[section].
 (define (make-race-view art section)
-  (make-race-view-in art section 320))
+  (make-race-view-in art section native-viewport))
 
-(define (make-race-view-in art section width)
+(define (make-race-view-in art section viewport)
   (unless (and (integer? section) (<= 0 section) (<= section 30))
     (error "Invalid OutRunners view section"))
   (let* ((roms (ref art 'roms)) (program (ref roms 'program))
@@ -45,7 +36,7 @@
          (bank (ref program (+ 97813 section)))
          (road (- (rom-u32 program (+ 203832 (* 4 section))) 1048576))
          (view (make-layer-view-in art section (make-race-palette roms section panorama)
-                                   (read-panorama (ref roms 'data) panorama) bank width)))
+                                   (read-panorama (ref roms 'data) panorama) bank viewport)))
     (setf! view 'lane-palette (- (rom-u32 (ref roms 'data) road) 1048576))
     (schedule-panorama-effects! view section #t)
     (when panorama
@@ -80,10 +71,10 @@
   (let* ((roms (ref (ref view 'art) 'roms)) (tiles (ref roms 'tiles))
          (control (rom-u16 (ref roms 'program) 68932))
          (pages (ref video 'panorama)) (bank (ref video 'panorama-bank))
-         (pixels (ref view 'background)) (width (ref view 'width))
-         (start (- (ref scroll 'x) (quotient (- width 320) 2))))
+         (pixels (ref view 'background)) (viewport (ref (ref view 'frame) 'viewport))
+         (width (ref viewport 'width)) (start (- (ref scroll 'x) (ref viewport 'inset))))
     (let loop ((y 0))
-      (when (< y 224)
+      (when (< y raster-height)
         (draw-tile-span! tiles bank pages pixels width y start (+ y (ref scroll 'y)) control)
         (loop (+ y 1))))
     pixels))
@@ -115,7 +106,7 @@
 ;; A sprite wins a tie, but a shadow below an opaque tile cannot darken that tile.
 (define (compose-layers! view palette road background road-priority sky-priority)
   (let* ((program (ref (ref (ref view 'art) 'roms) 'program))
-         (pixels (ref view 'pixels))
+         (frame (ref view 'frame)) (pixels (ref frame 'pixels))
          (sprites (ref (ref view 'sprites) 'pixels))
          (backdrop (+ (* 64 (bitwise-and (rom-u16 program 68942) 240))
                       (bitwise-and (rom-u16 program 69082) 7680)))
@@ -143,10 +134,10 @@
                      (color (ref palette (or ink surface sky backdrop))))
                 (write-race-color! pixels offset color shadow?))))
         (loop (+ index 1) (+ offset 4))))
-    pixels))
+    frame))
 
 ;; The caller clears and queues this output's sprites before drawing.
-;; Pixels are borrowed until the next composition on this view.
+;; The frame is borrowed until the next composition on this view.
 (define (draw-race-view! view rows video scroll)
   (draw-background! view video scroll)
   (draw-road-layer! (ref view 'road) rows (ref video 'road-pages))

@@ -6,9 +6,9 @@
 (define art (read-race-art roms))
 (define records (make-destination-records program))
 (define sections (read-course program))
-(define state (make-attract-loop art sections records 320))
-(define wide (make-attract-loop art sections records 358))
-(define cropped (make-bytevector 286720 0))
+(define state (make-attract-loop art sections records native-viewport))
+(define wide (make-attract-loop art sections records wide-viewport))
+(define cropped (make-rgba-frame native-viewport))
 
 ($check (not (qualifies? records 0 #f)))
 ($check (not (qualifies? records 21 #f)))
@@ -42,17 +42,22 @@
   ($check (zero? (ref state 'tick))))
 
 (define (frame)
-  (let ((pixels (draw-attract! state)) (expanded (draw-attract! wide)))
+  (let* ((native (draw-attract! state)) (expanded (draw-attract! wide))
+         (pixels (ref native 'pixels)) (expanded-pixels (ref expanded 'pixels)))
+    ($check (eq? native-viewport (ref native 'viewport)))
     ($check (= 286720 (bytevector-length pixels)))
     ($check (= 255 (ref pixels 3)))
     (if (and (eq? (ref state 'phase) 'demo) (ref state 'publication)
              (ref (ref state 'publication) 'rows))
         (begin
-          ($check (= (* 358 224 4) (bytevector-length expanded)))
-          ($check (= 255 (ref expanded 3)))
-          (copy-rgba-center! cropped 320 expanded 358)
-          ($check (equal? pixels cropped)))
-        ($check (equal? pixels expanded)))
+          ($check (eq? wide-viewport (ref expanded 'viewport)))
+          ($check (= (* 358 224 4) (bytevector-length expanded-pixels)))
+          ($check (= 255 (ref expanded-pixels 3)))
+          (copy-rgba-center! cropped expanded)
+          ($check (equal? pixels (ref cropped 'pixels))))
+        (begin
+          ($check (eq? native-viewport (ref expanded 'viewport)))
+          ($check (equal? pixels expanded-pixels))))
     pixels))
 
 ;; Two different scrolling layers. The first logo pair arrives on walk

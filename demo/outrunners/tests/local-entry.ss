@@ -117,7 +117,7 @@
            ($check (= 1995 (ref (ref (ref pass 'shot) 'camera) 'z)))
            ($check (= 1 (ref (ref cabinet 'wheels) 'acceleration)))
            ($check (= 286720 (bytevector-length
-                               (draw-grid-publication! (ref cabinet 'renderer) vb)))))))
+                               (ref (draw-grid-publication! (ref cabinet 'renderer) vb) 'pixels)))))))
       (when (< walk 151) (loop (+ walk 1))))
     ;; Walks 3..151 produce 149 pairs = 298 renderable 60 Hz publications.
     ($check (= 298 seen-frames))
@@ -140,7 +140,7 @@
               (vb (grid-interrupt! cabinet)))
           (when (or (= step 30) (= step 60) (= step 89))
             ($check (= 286720 (bytevector-length
-                                (draw-grid-publication! (ref cabinet 'renderer) vb))))))
+                                (ref (draw-grid-publication! (ref cabinet 'renderer) vb) 'pixels))))))
         (drive (+ step 1))))
     ;; Verify we crossed whole road points, extended the road, steered,
     ;; and retired passed scenery objects.

@@ -26,7 +26,7 @@
 (define view (make-race-view art 0))
 (define rows (make-road-rows))
 (define scroll (background-scroll (ref roms 'data) 0 0 1 224 #f))
-(define pixels (ref view 'pixels))
+(define pixels (ref (ref view 'frame) 'pixels))
 (define sprites (ref view 'sprites))
 
 (define (check-pixel index red green blue)

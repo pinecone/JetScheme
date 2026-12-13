@@ -2,7 +2,7 @@
 
 (define RoadArt (struct 'RoadArt '(program tiles pages)))
 (define SideTransition (struct 'SideTransition '(side table requested? alternate? step source target)))
-(define RoadLayer (struct 'RoadLayer '(art lanes left-trans right-trans layout memory pages pixels width)))
+(define RoadLayer (struct 'RoadLayer '(art lanes left-trans right-trans layout memory pages pixels viewport)))
 
 (define (read-road-art roms)
   (RoadArt (ref roms 'program) (ref roms 'tiles) (read-tile-pages (ref roms 'data) 38264)))
@@ -18,15 +18,16 @@
     (SideTransition side table #f #f #f 0 0)))
 
 (define (make-road-layer art section)
-  (make-road-layer-in art section 320))
+  (make-road-layer-in art section native-viewport))
 
-(define (make-road-layer-in art section width)
+(define (make-road-layer-in art section viewport)
   (unless (and (integer? section) (<= 0 section) (< section 32))
     (error "Invalid OutRunners road section"))
   (let* ((program (ref art 'program)) (memory (vector-copy (ref art 'pages) 0 128))
          (left (make-side-transition program memory 0)) (right (make-side-transition program memory 1)))
     (RoadLayer art (ref program (+ 248960 section)) left right
-               (bytevector-copy program 95160 95220) memory #f (make-vector (* width 224) #f) width)))
+               (bytevector-copy program 95160 95220) memory #f
+               (make-vector (* (ref viewport 'width) raster-height) #f) viewport)))
 
 ;; 0x174d7 repeats the same ten scratch selectors for all lane counts.
 ;; The settled tables contain thirty selectors. Never change the other side.
@@ -104,11 +105,11 @@
   (let* ((art (ref layer 'art)) (program (ref art 'program))
          (tiles (ref art 'tiles)) (pixels (ref layer 'pixels))
          (scroll (ref rows 'scroll)) (select (ref rows 'select))
-         (width (ref layer 'width))
-         (origin (- (rom-u16 program 93874) (quotient (- width 320) 2)))
+         (viewport (ref layer 'viewport)) (width (ref viewport 'width))
+         (origin (- (rom-u16 program 93874) (ref viewport 'inset)))
          (control (rom-u16 program 68936)))
     (let lines ((y 0))
-      (when (< y 224)
+      (when (< y raster-height)
         (draw-tile-span! tiles 0 pages pixels width y (+ origin (ref scroll y)) (ref select y) control)
         (lines (+ y 1))))
     pixels))
