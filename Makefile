@@ -5,7 +5,8 @@
 #		make profile						profile build: build/jet-profile
 #		make all-variants				build release + debug + profile in one go
 #
-#		make test								run the release, profile, and sanitize targets
+#		make test								run release, profile, sanitizer and available integration tests
+#		make test-integration			run the headless DOOM device checks in release and debug
 #		make test-release				run tests against release binary
 #		make test-profile				run tests against profile binary
 #		make sanitize					run debug-binary tests and benchmarks under UBSan
@@ -136,7 +137,7 @@ DEPS := $(ALL_OBJ:.o=.d) $(OBJDIR)/tests/profile.d
 # --- Targets -------------------------------------------------------------
 
 .PHONY: all release debug profile all-variants \
-				test test-release test-profile sanitize show-sanitizers \
+				test test-release test-profile test-integration sanitize show-sanitizers \
 				ab-cross-bench clean tags FORCE \
 				check-deps check-tags-deps check-python-deps
 .DEFAULT_GOAL := all
@@ -291,14 +292,26 @@ check-tags-deps check-python-deps:
 
 # --- Run targets (variant-aware via JET env var) --------------------
 
+ifneq ($(and $(filter dos,$(MODULES)),$(wildcard demo/doom/tests/devices.mk)),)
+include demo/doom/tests/devices.mk
+endif
+
 # Recipe lines run in order, so a test target never builds variants in parallel.
 test:
-	$(Q)$(MAKE) test-release
+	$(Q)$(MAKE) test-release EXTRA_TESTS='$(INTEGRATION_TESTS)'
 	$(Q)$(MAKE) test-profile
-	$(Q)$(MAKE) sanitize
+	$(Q)$(MAKE) sanitize EXTRA_TESTS='$(INTEGRATION_TESTS)'
+
+test-integration:
+ifneq ($(INTEGRATION_TESTS),)
+	$(Q)$(MAKE) VARIANT=release $(INTEGRATION_TESTS)
+	$(Q)$(SANITIZE_ENV) $(MAKE) VARIANT=debug $(INTEGRATION_TESTS)
+else
+	@echo 'No integration tests available for MODULES=$(MODULES).'
+endif
 
 test-release:
-	$(Q)$(MAKE) VARIANT=release all $(MODULE_NATIVE_TESTS)
+	$(Q)$(MAKE) VARIANT=release all $(MODULE_NATIVE_TESTS) $(EXTRA_TESTS)
 	@printf '  TEST release\n'
 	$(Q)cd tests && JET=../$(BUILD)/jet JET_MODULE_TESTS='$(MODULE_TESTS)' ./run-tests
 
@@ -335,7 +348,7 @@ define sanitize_run
 endef
 
 sanitize:
-	$(Q)$(SANITIZE_ENV) $(MAKE) VARIANT=debug all $(MODULE_NATIVE_TESTS)
+	$(Q)$(SANITIZE_ENV) $(MAKE) VARIANT=debug all $(MODULE_NATIVE_TESTS) $(EXTRA_TESTS)
 	$(call sanitize_run,debug,-debug)
 
 # Builds its own worktree of REF (default HEAD), so no build dependency.
@@ -407,7 +420,7 @@ $(OBJDIR)/%.o: %.cc Makefile | $(OBJDIR)
 
 FORCE:
 
-$(MODULES_H): FORCE Makefile $(MODULE_MKS) | $(BUILD)
+$(MODULES_H) $(TEST_MODULES_H): FORCE Makefile $(MODULE_MKS) | $(BUILD)
 	@{ \
 		printf '%s\n' '#pragma once' 'struct VmState;'; \
 		for initializer in $(MODULE_INIT); do \
