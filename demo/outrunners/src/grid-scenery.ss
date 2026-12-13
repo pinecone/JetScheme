@@ -77,7 +77,7 @@
               (y (cond ((= number 930) -384) ((= number 928) -256) (else 0))))
          (GridObject callback source first number (word 2) (side 5)
                      (signed-half (word 6)) y 9 1 delay #f
-                     (motion (- first 384) #f (signed-half (word 8)) 0 0 0 (if (= callback 79272) 10 0) 4) 0 0 delay)))
+                     (motion (- first 96) #f (signed-half (word 8)) 0 0 0 (if (= callback 79272) 10 0) 4) 0 0 delay)))
       ;; 0x12c8c (76940): screen-space overlay effect (x: -160 -> +160 by +8).
       ((= callback 76940)
        (let* ((list-ptr (rom-u32 program source))
@@ -256,7 +256,7 @@
                         (zoom (arithmetic-shift (ref point 'scale) (- (ref object 'field44) 4)))
                         (fzoom (* (ref point 'scale) (expt 2.0 (- (ref object 'field44) 4)))))
                     (when motion (setf! motion 'screen-x x))
-                    (and (<= -416 x 416) (<= -352 y 128) (> fzoom 0.0)
+                    (and (<= -416 x 416) (<= -352 y 128) (positive? zoom)
                          (batch (ref point 'priority) fx fy fzoom)))))))))
 
 ;; 0xf9bc and 0xfceb use separate signed shift and descriptor tables.
@@ -617,7 +617,7 @@
                 ((and (or (landmark? callback) (moving-scenery? callback))
                       (eq? 'waiting (ref (ref object 'replacement) 'phase))) #f)
                 ((and (= callback 78704) (ref object 'replacement)) #f)
-                (else
+                ((or (zero? timer) (not (= callback 78865)))
                  (let ((batch (grid-single-batch roms object window projection timer)))
                    (when batch (emit! batch batch)))))))
       (ref scenery 'objects))

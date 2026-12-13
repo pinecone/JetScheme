@@ -68,12 +68,12 @@
   (struct 'RoadWindow '(data sections points section section-start path span remaining
                         generated heading slope width width-step x y z finish)))
 
-;; A point is borrowed until its slot is reused 512 samples later.
+;; A point is borrowed until its slot is reused 128 samples later.
 (define (road-point window distance)
   (let ((end (ref window 'generated)))
-    (unless (and (>= distance 0) (< distance end) (<= (- end distance) 512))
+    (unless (and (>= distance 0) (< distance end) (<= (- end distance) 128))
       (error "OutRunners road sample outside the current window"))
-    (ref (ref window 'points) (bitwise-and distance 511))))
+    (ref (ref window 'points) (bitwise-and distance 127))))
 
 (define (road-span window)
   (ref (ref (ref window 'path) 'spans) (ref window 'span)))
@@ -143,7 +143,7 @@
          (y (road-coordinate (+ (ref window 'y) vertical)))
          (z (road-coordinate (+ (ref window 'z) depth)))
          (index (ref window 'generated))
-         (point (ref (ref window 'points) (bitwise-and index 511))))
+         (point (ref (ref window 'points) (bitwise-and index 127))))
     (setf! window 'heading heading)
     (setf! window 'slope slope)
     (setf! window 'width width)
@@ -170,44 +170,20 @@
           (else (let ((status (next-road-span! window)))
                   (if (eq? status 'ready) (loop) status))))))
 
-;; Pre-generate visual lookahead up to end without crossing a section
-;; boundary, finish span, or undecided fork.
-(define (extend-road-same-section! window end)
-  (let loop ()
-    (cond ((>= (ref window 'generated) end) 'ready)
-          ((positive? (ref window 'remaining)) (generate-road-point! window) (loop))
-          (else
-           (let* ((path (ref window 'path)) (index (ref window 'span)))
-             (if (and (< index (vector-length (ref path 'spans)))
-                      (not (eqv? (ref path 'finish) index)))
-                 (begin (begin-road-span! window) (loop))
-                 'ready))))))
-
-;; Advance simulation up to sim-end (triggering section/fork/end at the
-;; original distance), then pre-generate visual lookahead up to visual-end
-;; within the current section.
-(define (extend-road-visual! window sim-end visual-end)
-  (let ((status (extend-road! window sim-end)))
-    (if (eq? status 'ready)
-        (begin
-          (extend-road-same-section! window visual-end)
-          'ready)
-        status)))
-
 (define (make-road-window roms sections index entrants)
   (unless (and (integer? entrants) (<= 1 entrants) (<= entrants 8))
     (error "Invalid OutRunners entrant count"))
   (let* ((section (ref sections index)) (path (ref section 'path))
          (width (* 176 (ref (ref (ref path 'spans) 0) 'lanes)))
-         (points (make-vector 512 #f))
+         (points (make-vector 128 #f))
          (window (RoadWindow (ref roms 'data) sections points
                              section 0 path 0 0 0 0 0 width 0 0 0 0 #f))
          (program (ref roms 'program))
          (ranges (rom-u32 program 69172))
          (initial (quotient (rom-u16 program (+ ranges (* entrants 2))) 128)))
     (let allocate ((slot 0))
-      (when (< slot 512)
+      (when (< slot 128)
         (setf! points slot (RoadPoint 0 0 0 0 0 0 0 0))
         (allocate (+ slot 1))))
-    (extend-road-visual! window initial 392)
+    (extend-road! window initial)
     window))

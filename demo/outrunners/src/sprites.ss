@@ -96,9 +96,9 @@
   (make-sprite-layer-in art native-viewport))
 
 (define (make-sprite-layer-in art viewport)
-  (let ((draws (make-vector 2048 #f)))
+  (let ((draws (make-vector 639 #f)))
     (let loop ((index 0))
-      (when (< index 2048)
+      (when (< index 639)
         (setf! draws index (SpriteDraw #f 0 0 0 0 0 #f #f #f 1.0))
         (loop (+ index 1))))
     ;; 0x9da3 links rejected local cars at 448, beyond the 416 scanned heads.
