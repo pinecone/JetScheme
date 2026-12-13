@@ -84,6 +84,7 @@ MODULE_VENDOR_CC :=
 MODULE_INIT :=
 MODULE_PRELUDE :=
 MODULE_TESTS :=
+MODULE_NATIVE_TESTS :=
 
 include $(MODULE_MKS)
 
@@ -121,6 +122,10 @@ ALL_OBJ := $(patsubst %.cc,$(OBJDIR)/%.o,$(ALL_CC)) $(SOKOL_OBJ) $(VENDOR_OBJ)
 PRELUDE_SOURCES := $(PRELUDE) $(MODULE_PRELUDE)
 MODULES_H := $(BUILD)/modules.h
 BENCHMARK_SS := $(sort $(wildcard bench/*.ss))
+ifeq ($(filter dos,$(MODULES)),)
+# The headless replay still imports the Wolf3D sound and input drivers.
+BENCHMARK_SS := $(filter-out bench/wolf3d.ss,$(BENCHMARK_SS))
+endif
 SANITIZE_OPTIONS ?= halt_on_error=1:print_stacktrace=1
 SANITIZE_MARKER := Sanitizer
 SANITIZE_ENV := ASAN_OPTIONS='$(SANITIZE_OPTIONS)' UBSAN_OPTIONS='$(SANITIZE_OPTIONS)' \
@@ -293,15 +298,14 @@ test:
 	$(Q)$(MAKE) sanitize
 
 test-release:
-	$(Q)$(MAKE) VARIANT=release
+	$(Q)$(MAKE) VARIANT=release all $(MODULE_NATIVE_TESTS)
 	@printf '  TEST release\n'
 	$(Q)cd tests && JET=../$(BUILD)/jet JET_MODULE_TESTS='$(MODULE_TESTS)' ./run-tests
 
 test-profile:
-	$(Q)$(MAKE) VARIANT=profile
+	$(Q)$(MAKE) VARIANT=profile all $(BUILD)/profile/profile-test
 	@printf '  TEST profile\n'
 	$(Q)cd tests && JET=../$(BUILD)/jet-profile JET_MODULE_TESTS='$(MODULE_TESTS)' ./run-tests
-	$(Q)$(MAKE) VARIANT=profile $(BUILD)/profile/profile-test
 	$(Q)./$(BUILD)/profile/profile-test
 
 show-sanitizers:
@@ -331,7 +335,7 @@ define sanitize_run
 endef
 
 sanitize:
-	$(Q)$(MAKE) VARIANT=debug
+	$(Q)$(SANITIZE_ENV) $(MAKE) VARIANT=debug all $(MODULE_NATIVE_TESTS)
 	$(call sanitize_run,debug,-debug)
 
 # Builds its own worktree of REF (default HEAD), so no build dependency.
