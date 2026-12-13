@@ -69,8 +69,8 @@
 
 ;; A group is contiguous in sprite RAM. Its final jump links to the old
 ;; head of the depth bucket. Parts within one group retain emission order.
-(define SpriteDraw (struct 'SpriteDraw '(part palette x y width height next center-only?)))
-(define SpriteLayer (struct 'SpriteLayer '(art buckets draws used pixels bottom viewport)))
+(define SpriteDraw (struct 'SpriteDraw '(part palette x y width height next center-only? subpixel?)))
+(define SpriteLayer (struct 'SpriteLayer '(art buckets draws used pixels bottom viewport row-buffer)))
 
 (define (make-sprite-layer art)
   (make-sprite-layer-in art native-viewport))
@@ -79,11 +79,12 @@
   (let ((draws (make-vector 639 #f)))
     (let loop ((index 0))
       (when (< index 639)
-        (setf! draws index (SpriteDraw #f 0 0 0 0 0 #f #f))
+        (setf! draws index (SpriteDraw #f 0 0 0 0 0 #f #f #f))
         (loop (+ index 1))))
     ;; 0x9da3 links rejected local cars at 448, beyond the 416 scanned heads.
     (SpriteLayer art (make-vector 449 #f) draws 0
-                 (make-vector (* (ref viewport 'width) raster-height) 65535) #f viewport)))
+                 (make-vector (* (ref viewport 'width) raster-height) 65535) #f viewport
+                 (make-vector 512 #f))))
 
 (define (clear-sprite-layer! layer)
   (define (fill! items value)
@@ -101,16 +102,32 @@
 (define (set-sprite-rectangle! draw part palette x y width height)
   (setf! draw 'part part)
   (setf! draw 'center-only? #f)
+  (setf! draw 'subpixel? #f)
   (setf! draw 'palette palette)
   (setf! draw 'x x)
   (setf! draw 'y y)
   (setf! draw 'width (bitwise-and width 1023))
   (setf! draw 'height (bitwise-and height 1023)))
 
+(define (set-sprite-subpixel-rectangle! draw part palette x y width height)
+  (setf! draw 'part part)
+  (setf! draw 'center-only? #f)
+  (setf! draw 'subpixel? #t)
+  (setf! draw 'palette palette)
+  (setf! draw 'x x)
+  (setf! draw 'y y)
+  (setf! draw 'width (max 0.0 (min 1023.0 width)))
+  (setf! draw 'height (max 0.0 (min 1023.0 height))))
+
 (define (set-sprite-draw! draw part palette x y scale)
   (define (scaled value) (floor (/ (* scale value) 256)))
   (set-sprite-rectangle! draw part palette (+ x (scaled (ref part 'x))) (+ y (scaled (ref part 'y)))
                          (scaled (ref part 'width)) (scaled (ref part 'height))))
+
+(define (set-sprite-subpixel-draw! draw part palette x y scale)
+  (define (scaled value) (/ (* scale value) 256.0))
+  (set-sprite-subpixel-rectangle! draw part palette (+ x (scaled (ref part 'x))) (+ y (scaled (ref part 'y)))
+                                  (scaled (ref part 'width)) (scaled (ref part 'height))))
 
 (define (queue-sprite-group! layer depth count prepare!)
   (let* ((buckets (ref layer 'buckets)) (draws (ref layer 'draws))
@@ -150,6 +167,42 @@
   (- (+ (- (bitwise-and (+ position 2048) 4095) 2048) offset)
      (cond ((= align 1) (- size 1)) ((= align 2) 0)
            (else (quotient (- size 1) 2)))))
+
+(define (sprite-origin-subpixel position offset size align)
+  (- (+ position offset)
+     (cond ((= align 1) (- size 1.0)) ((= align 2) 0.0)
+           (else (* 0.5 (- size 1.0))))))
+
+;; Decode one source scanline into a flat vector of 16-bit sprite pixel
+;; words or #f for transparent, honoring the end-of-word marker rule.
+;; Returns the number of decoded columns (remaining columns up to
+;; stride * per-word are transparent).
+(define (decode-sprite-row! out source base mask ram address stride per-word byte?
+                            indirect? table color marker transparent)
+  (let ((last-col (- per-word 1)))
+    (let word-loop ((word 0) (out-idx 0))
+      (if (= word stride)
+          out-idx
+          (let ((offset (+ base (* 4 (bitwise-and (+ address word) mask)))))
+            (let col-loop ((column 0) (idx out-idx))
+              (if (= column per-word)
+                  (word-loop (+ word 1) idx)
+                  (let* ((pair (ref source (+ offset (if byte? column (quotient column 2)))))
+                         (pen (cond (byte? pair) ((even? column) (quotient pair 16))
+                                    (else (bitwise-and pair 15))))
+                         (last? (= column last-col))
+                         (skip (if (or (zero? column) last?) marker 0)))
+                    (if (and (not (= pen skip)) (or indirect? (not (zero? pen))))
+                        (let ((value (if indirect?
+                                         (let* ((index (if byte? (quotient pen 16) pen))
+                                                (entry (rom-u16 ram (+ table (* index 2)))))
+                                           (bitwise-ior 32768 (if byte? (+ (bitwise-and entry 65520) (bitwise-and pen 15)) entry)))
+                                         (+ color pen))))
+                          (setf! out idx (if (and indirect? (= transparent (bitwise-and value transparent))) #f value)))
+                        (setf! out idx #f))
+                    (if (and last? (not (zero? marker)) (= marker pen))
+                        (+ idx 1)
+                        (col-loop (+ column 1) (+ idx 1)))))))))))
 
 (define (draw-sprite! layer draw)
   (let* ((art (ref layer 'art)) (program (ref art 'program)) (ram (ref art 'ram))

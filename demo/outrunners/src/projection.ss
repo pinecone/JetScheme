@@ -1,6 +1,6 @@
 ;; The first distance is absolute, not the camera's wrapped byte offset.
 (define RoadCamera (struct 'RoadCamera '(x y z pitch yaw first)))
-(define ProjectedPoint (struct 'ProjectedPoint '(scale width x y priority lanes tag)))
+(define ProjectedPoint (struct 'ProjectedPoint '(scale width x y priority lanes tag fx fy)))
 (define CameraRotation (struct 'CameraRotation '(cy sy yx cp yz zx sp zz)))
 (define RoadProjection (struct 'RoadProjection '(points first count rotation clips)))
 ;; #f height denotes the initial 224 - horizon, not a projected row.
@@ -10,7 +10,7 @@
   (let ((points (make-vector 128 #f)))
     (let loop ((index 0))
       (when (< index 128)
-        (setf! points index (ProjectedPoint 0 0 0 0 0 0 0))
+        (setf! points index (ProjectedPoint 0 0 0 0 0 0 0 0.0 0.0))
         (loop (+ index 1))))
     (RoadProjection points 0 0 (CameraRotation 0 0 0 0 0 0 0 0) '())))
 
@@ -80,6 +80,8 @@
               (setf! out 'width (bitwise-and (perspective-component (ref point 'width) scale) 65535))
               (setf! out 'x (signed-half (perspective-component across scale)))
               (setf! out 'y (signed-half (- (perspective-component up scale))))
+              (setf! out 'fx (/ (road-coordinate (* across scale)) 4096.0))
+              (setf! out 'fy (- (/ (road-coordinate (* up scale)) 4096.0)))
               (setf! out 'priority (rom-u16 data (+ 656192 (* 2 depth))))
               (set! candidate (ref out 'y))
               (set! depth-key (ref out 'priority))
@@ -101,6 +103,8 @@
                 (setf! out 'width (ref previous 'width))
                 (setf! out 'x (ref previous 'x))
                 (setf! out 'y (ref previous 'y))
+                (setf! out 'fx (ref previous 'fx))
+                (setf! out 'fy (ref previous 'fy))
                 (setf! out 'priority (ref previous 'priority)))
               (transform! point out index))
           (setf! out 'lanes (ref point 'lanes))

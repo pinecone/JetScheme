@@ -63,7 +63,7 @@
                   (advance-passenger-frame roms number (ref prior 'passenger) body)))))
 (define GridSprites (struct 'GridSprites '(shot entry clips hud scenery titles)))
 (define GridBatch (struct 'GridBatch '(depth parts)))
-(define GridRectangle (struct 'GridRectangle '(part palette x y width height)))
+(define GridRectangle (struct 'GridRectangle '(part palette x y width height subpixel?)))
 (define GridRenderer (struct 'GridRenderer '(view projection profile rows sprite-rotation)))
 
 ;; 0x12375 projects a twelve-sample chord onto the horizontal plane
@@ -173,10 +173,11 @@
 ;; 0x9ccc and 0x9fc0 use unscaled dimensions and ignore frame offsets.
 (define (set-grid-label! draw roms entry digit? x y scale)
   (let* ((number (ref (ref entry 'car) 'number))
-         (part (if digit? (grid-digit roms) (ref (read-sprite-frame roms 27 0) 0))))
+         (part (if digit? (grid-digit roms) (ref (read-sprite-frame roms 27 0) 0)))
+         (ix (floor x)) (iy (floor y)) (iscale (floor scale)))
     (set-sprite-rectangle! draw part (grid-palette (ref roms 'program) 41448 number)
-                           (+ x (if digit? 18 -3))
-                           (- y (quotient (* 48 scale) 256) (if digit? 22 0))
+                           (+ ix (if digit? 18 -3))
+                           (- iy (quotient (* 48 iscale) 256) (if digit? 22 0))
                            (ref part 'width) (ref part 'height))))
 
 (define (grid-body-palette program entry)
@@ -193,7 +194,7 @@
 
 (define (grid-anchor-offset data body address field scale)
   (let ((value (+ (ref body field) (signed-half (rom-u16 data address)))))
-    (arithmetic-shift (+ (signed-half (* value scale)) 128) -8)))
+    (/ (* value scale) 256.0)))
 
 ;; 0x9b37..0x9c43: check attachment class at 0xa0b8[body - 0xa048[car]].
 ;; Class 0 (rollover/airborne crash bodies) skips wheel attachments and smoke.
@@ -218,7 +219,7 @@
     (define (offset address field) (grid-anchor-offset data body address field scale))
     (queue-sprite-group! layer depth (+ labels (if (ref entry 'label?) 2 0))
       (lambda (draw index)
-        (cond ((zero? index) (set-sprite-draw! draw body (rom-u16 program (sprite-palette-list program colors)) x y scale))
+        (cond ((zero? index) (set-sprite-subpixel-draw! draw body (rom-u16 program (sprite-palette-list program colors)) x y scale))
               ((>= index labels) (set-grid-label! draw roms entry (> index labels) x y scale))
               ((>= index after-accel)
                ;; 0x14374..0x1443d: passenger crash bounce (sprites 0x1467a, palettes 0x1469a).
@@ -226,11 +227,11 @@
                       (id (rom-u16 program (+ 83578 (* 2 slot))))
                       (pal (grid-palette program 83610 slot))
                       (part (ref (read-sprite-frame roms id passenger) 0)))
-                 (set-sprite-draw! draw part pal x y (min 256 scale))))
+                 (set-sprite-subpixel-draw! draw part pal x y (min 256.0 scale))))
               ((>= index after-spin)
                (let ((part (- index after-spin)))
-                 (set-sprite-draw! draw (ref (read-sprite-frame roms 68 accel) part)
-                                   (rom-u16 program (+ (sprite-palette-list program 88) (* 2 part))) x y scale)))
+                 (set-sprite-subpixel-draw! draw (ref (read-sprite-frame roms 68 accel) part)
+                                            (rom-u16 program (+ (sprite-palette-list program 88) (* 2 part))) x y scale)))
               (else
                (let* ((smoke? (>= index 3)) (slot (if smoke? (- index 3) (- index 1)))
                       ;; 0x9b71 exempts car 6's class 1 wheels, not smoke (0x9c4d).
@@ -243,8 +244,8 @@
                       (palette (if smoke? (grid-palette program 41336 spin-type)
                                    (grid-palette program (+ 41096 (* 16 side)) number)))
                       (part (ref (read-sprite-frame roms id frame) 0)))
-                 (set-sprite-draw! draw part palette
-                                   (+ x (offset address 'x)) (+ y (offset (+ address 2) 'y)) scale))))))))
+                 (set-sprite-subpixel-draw! draw part palette
+                                            (+ x (offset address 'x)) (+ y (offset (+ address 2) 'y)) scale))))))))
 
 ;; 0x9a01..0x9ae0 truncates both shifts, unlike road projection.
 (define (project-grid-car roms camera rotation entry queue)
@@ -261,11 +262,15 @@
     (if (or (<= depth 64) (>= depth 12288))
         (fallback)
         (let* ((scale (rom-u16 data (+ 631616 (* 2 depth))))
-               (screen-x (floor (/ (* (camera-across rotation x z 0) scale) 4096)))
-               (screen-y (- (floor (/ (* (camera-up rotation x y z 0) scale) 4096)))))
+               (across (camera-across rotation x z 0))
+               (up (camera-up rotation x y z 0))
+               (screen-x (floor (/ (* across scale) 4096)))
+               (screen-y (- (floor (/ (* up scale) 4096)))))
           (cond ((or (< screen-x -288) (> screen-x 288) (> screen-y 240)) (fallback))
-                (else (queue (rom-u16 data (+ 656192 (* 2 depth))) screen-x screen-y
-                             (quotient scale 16))))))))
+                (else (queue (rom-u16 data (+ 656192 (* 2 depth)))
+                             (/ (* across scale) 4096.0)
+                             (- (/ (* up scale) 4096.0))
+                             (/ scale 16.0))))))))
 
 (define (queue-grid-car! layer roms camera rotation entry)
   (project-grid-car roms camera rotation entry
@@ -316,9 +321,13 @@
         (unless (queue-sprite-group! sprites (ref batch 'depth) (vector-length parts)
                   (lambda (draw index)
                     (let ((rect (ref parts index)))
-                      (set-sprite-rectangle! draw (ref rect 'part) (ref rect 'palette)
-                                             (ref rect 'x) (ref rect 'y)
-                                             (ref rect 'width) (ref rect 'height))
+                      (if (and (ref rect 'subpixel?) (not center-only?))
+                          (set-sprite-subpixel-rectangle! draw (ref rect 'part) (ref rect 'palette)
+                                                          (ref rect 'x) (ref rect 'y)
+                                                          (ref rect 'width) (ref rect 'height))
+                          (set-sprite-rectangle! draw (ref rect 'part) (ref rect 'palette)
+                                                 (floor (ref rect 'x)) (floor (ref rect 'y))
+                                                 (floor (ref rect 'width)) (floor (ref rect 'height))))
                       (setf! draw 'center-only? center-only?))))
           (error "OutRunners batch exceeds sprite list"))))
     batches))

@@ -198,6 +198,5 @@
                            (+ y panel-y) (rom-u16 program 68932)))
         (rows (+ y 1))))
     (queue-grid-batches! sprites (ref scene 'batches))
-    (draw-sprite-layer! sprites)
-    (compose-layers! view (race-mixer-palette (ref view 'palette) offset) back front
-                     (ref program 27606) (ref program 27607))))
+    (compose-layers-with-sprites! view (race-mixer-palette (ref view 'palette) offset) back front
+                                  (ref program 27606) (ref program 27607))))

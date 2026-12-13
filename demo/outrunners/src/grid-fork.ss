@@ -15,7 +15,7 @@
         (let* ((x (blend near-x far-x index))
                (scale (if (= rows 1) near-scale (blend near-scale far-scale index)))
                (width (bitwise-and (quotient (* 880 scale) 4096) 1023)))
-          (setf! parts index (GridRectangle part palette x (+ far-y index) width 1)))
+          (setf! parts index (GridRectangle part palette x (+ far-y index) width 1 #f)))
         (loop (+ index 1))))
     (GridBatch priority parts)))
 
