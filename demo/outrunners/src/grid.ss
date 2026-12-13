@@ -265,12 +265,13 @@
                (across (camera-across rotation x z 0))
                (up (camera-up rotation x y z 0))
                (screen-x (floor (/ (* across scale) 4096)))
-               (screen-y (- (floor (/ (* up scale) 4096)))))
+               (screen-y (- (floor (/ (* up scale) 4096))))
+               (fscale (interpolated-scale data (camera-depth-float rotation x y z))))
           (cond ((or (< screen-x -288) (> screen-x 288) (> screen-y 240)) (fallback))
                 (else (queue (rom-u16 data (+ 656192 (* 2 depth)))
-                             (/ (* across scale) 4096.0)
-                             (- (/ (* up scale) 4096.0))
-                             (/ scale 16.0))))))))
+                             (/ (* (camera-across-float rotation x z) fscale) 4096.0)
+                             (- (/ (* (camera-up-float rotation x y z) fscale) 4096.0))
+                             (/ fscale 16.0))))))))
 
 (define (queue-grid-car! layer roms camera rotation entry)
   (project-grid-car roms camera rotation entry
