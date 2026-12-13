@@ -2,26 +2,18 @@
 // Copyright (c) 2026 Kirill Zorin
 
 #include "dos.h"
-
 #include "runtime.h"
 
 #define SOKOL_GLCORE
+#include "audio.h"
 #include "input.h"
 #include "sokol/sokol_app.h"
-#include "sokol/sokol_audio.h"
 #include "sokol/sokol_gfx.h"
 #include "sokol/sokol_glue.h"
 #include "sokol/sokol_log.h"
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wold-style-cast"
-#include "ymfm/src/ymfm_opl.h"
-#pragma clang diagnostic pop
 
-#include <algorithm>
 #include <cmath>
-#include <mutex>
 #include <string_view>
-#include <vector>
 
 namespace
 {
@@ -187,115 +179,7 @@ void main() {
 	};
 
 	Video video{};
-
-	struct Voice
-	{
-		std::vector<uint8_t> samples;
-		double step{};
-		double cursor{};
-		bool playing{};
-	};
-
-	// The DOS machine drove the Sound Blaster and the PC speaker at once, so they are separate voices.
-	constexpr size_t VOICE_DIGI{0};
-	constexpr size_t VOICE_PC{1};
-	constexpr size_t VOICE_COUNT{2};
-
-	struct YmfmInterface : ymfm::ymfm_interface
-	{
-	};
-
-	struct Audio
-	{
-		std::mutex lock;
-		Voice voices[VOICE_COUNT];
-		YmfmInterface ymfm_interface;
-		ymfm::ym3812 adlib{ymfm_interface};
-		double adlib_step{};
-		double adlib_phase{1.0};
-		float adlib_sample{};
-		float left{1.0f};
-		float right{1.0f};
-		bool started{};
-	};
-
-	constexpr uint32_t ADLIB_CLOCK{3579545};
-	constexpr int MAX_ATTENUATION{15};
-
-	Audio audio{};
-
-	float next_sample(Voice& voice)
-	{
-		if (!voice.playing)
-		{
-			return 0.0f;
-		}
-
-		size_t index{static_cast<size_t>(voice.cursor)};
-		if (index >= voice.samples.size())
-		{
-			voice.playing = false;
-			return 0.0f;
-		}
-
-		voice.cursor += voice.step;
-		return (static_cast<float>(voice.samples[index]) - 128.0f) / 128.0f;
-	}
-
-	float next_adlib_sample()
-	{
-		if (audio.adlib_step == 0.0)
-		{
-			audio.adlib_step = static_cast<double>(audio.adlib.sample_rate(ADLIB_CLOCK))
-				/ saudio_sample_rate();
-		}
-
-		audio.adlib_phase += audio.adlib_step;
-		while (audio.adlib_phase >= 1.0)
-		{
-			ymfm::ym3812::output_data output{};
-			audio.adlib.generate(&output);
-			audio.adlib_sample = static_cast<float>(output.data[0]) / 32768.0f;
-			audio.adlib_phase -= 1.0;
-		}
-
-		return audio.adlib_sample;
-	}
-
-	void stream_cb(float* buffer, int num_frames, int num_channels)
-	{
-		const std::lock_guard<std::mutex> held{audio.lock};
-		const float gains[2]{audio.left, audio.right};
-
-		for (int frame{0}; frame < num_frames; frame++)
-		{
-			float digi{next_sample(audio.voices[VOICE_DIGI])};
-			float pc{next_sample(audio.voices[VOICE_PC])};
-			float adlib{next_adlib_sample()};
-
-			for (int channel{0}; channel < num_channels; channel++)
-			{
-				float mixed{digi * gains[channel & 1] + pc + adlib};
-				buffer[frame * num_channels + channel] = std::clamp(mixed, -1.0f, 1.0f);
-			}
-		}
-	}
-
-	bool start_audio()
-	{
-		if (!audio.started)
-		{
-			saudio_desc desc{};
-			desc.stream_cb = stream_cb;
-			desc.num_channels = 2;
-			desc.logger.func = slog_func;
-			saudio_setup(&desc);
-
-			audio.started = true;
-		}
-
-		return saudio_isvalid();
-	}
+	dos::Audio audio;
 
 	constexpr std::string_view MOUSE_NAMES[]{"left", "right", "middle"};
 	static_assert(SAPP_MOUSEBUTTON_LEFT == 0 && SAPP_MOUSEBUTTON_RIGHT == 1 && SAPP_MOUSEBUTTON_MIDDLE == 2);
@@ -354,17 +238,17 @@ void main() {
 		{"f11", SAPP_KEYCODE_F11},
 		{"f12", SAPP_KEYCODE_F12}};
 
-	size_t voice_index(VmState& s, Atom channel)
+	dos::Audio::Channel voice_index(VmState& s, Atom channel)
 	{
 		const std::string& name{*slow_unbox<Symbol>(s, channel)};
 
 		if (name == "digi")
 		{
-			return VOICE_DIGI;
+			return dos::Audio::Digi;
 		}
 		if (name == "pc")
 		{
-			return VOICE_PC;
+			return dos::Audio::Pc;
 		}
 
 		JET_DIE(&s, "sound channel: unknown channel '{}', expected 'digi or 'pc", name);
@@ -472,11 +356,7 @@ void main() {
 	void cleanup_cb()
 	{
 		sg_shutdown();
-		if (audio.started)
-		{
-			saudio_shutdown();
-			audio.started = false;
-		}
+		audio.shutdown();
 	}
 
 } // namespace
@@ -647,55 +527,94 @@ static Atom set_palette(VmState& s, Atom colors)
 
 static Atom play_sound(VmState& s, Atom channel, Atom pcm, Atom rate)
 {
-	size_t slot{voice_index(s, channel)};
-	ByteVector& bytes{*slow_unbox<ByteVector>(s, pcm)};
+	dos::Audio::Channel slot{voice_index(s, channel)};
+	const ByteVector& bytes{*slow_unbox<ByteVector>(s, pcm)};
 	double hertz{slow_unbox<Number>(s, rate)};
 	JET_DIE_UNLESS(&s, hertz > 0.0, "play-sound: rate is {}", hertz);
 	JET_DIE_UNLESS(&s, !bytes.empty(), "play-sound: no samples");
 
-	// Without a device nothing drains the voice, so it must never report itself as playing.
-	if (!start_audio())
-	{
-		return Atom{};
-	}
+	audio.play(slot, bytes, hertz);
+	return Atom{};
+}
 
-	Voice fresh{};
-	fresh.samples.assign(bytes.begin(), bytes.end());
-	fresh.step = hertz / saudio_sample_rate();
-	fresh.playing = true;
+static bool pcm_open(VmState& state, Atom rate, Atom capacity)
+{
+	uint64_t hertz{slow_unbox<uint64_t>(state, rate)};
+	uint64_t length{slow_unbox<uint64_t>(state, capacity)};
+	JET_DIE_UNLESS(&state, hertz > 0 && hertz <= UINT32_MAX, "pcm-open: invalid sample rate {}", hertz);
+	JET_DIE_UNLESS(&state, length > 0 && length <= UINT32_MAX, "pcm-open: invalid capacity {}", length);
+	JET_DIE_UNLESS(&state, !audio.has_pcm(), "pcm-open: stream already open");
 
-	const std::lock_guard<std::mutex> held{audio.lock};
-	audio.voices[slot] = std::move(fresh);
+	return audio.open_pcm(static_cast<uint32_t>(hertz), length);
+}
 
+static Number pcm_write(VmState& state, Atom samples, Atom start, Atom count)
+{
+	const ByteVector& bytes{*slow_unbox<ByteVector>(state, samples)};
+	uint64_t offset{slow_unbox<uint64_t>(state, start)};
+	uint64_t requested{slow_unbox<uint64_t>(state, count)};
+	size_t length{bytes.size() / dos::PcmStream::FRAME_BYTES};
+	JET_DIE_UNLESS(&state, bytes.size() % dos::PcmStream::FRAME_BYTES == 0, "pcm-write: incomplete stereo frame");
+	JET_DIE_UNLESS(&state, offset <= length && requested <= length - offset, "pcm-write: invalid frame range");
+	JET_DIE_UNLESS(&state, audio.has_pcm(), "pcm-write: stream not open");
+
+	return Number::trusted(audio.write_pcm(bytes.data() + offset * dos::PcmStream::FRAME_BYTES, requested));
+}
+
+static Number pcm_queued(VmState& state)
+{
+	JET_DIE_UNLESS(&state, audio.has_pcm(), "pcm-queued: stream not open");
+	return Number::trusted(audio.queued_pcm());
+}
+
+static Atom pcm_clear(VmState& state)
+{
+	JET_DIE_UNLESS(&state, audio.has_pcm(), "pcm-clear: stream not open");
+	audio.clear_pcm();
+	return Atom{};
+}
+
+static Atom pcm_close(VmState&)
+{
+	audio.close_pcm();
+	return Atom{};
+}
+
+static bool midi_open(VmState& state, Atom bank)
+{
+	const ByteVector& bytes{*slow_unbox<ByteVector>(state, bank)};
+	JET_DIE_UNLESS(&state, !audio.has_midi(), "midi-open: device already open");
+	return audio.open_midi(bytes);
+}
+
+static Atom midi_write(VmState& state, Atom status, Atom first, Atom second)
+{
+	uint8_t command{as_uint8_or_die(state, status)};
+	uint8_t data1{as_uint8_or_die(state, first)};
+	uint8_t data2{as_uint8_or_die(state, second)};
+	JET_DIE_UNLESS(&state, dos::MidiDevice::valid(command, data1, data2), "midi-write: invalid channel message");
+	JET_DIE_UNLESS(&state, audio.has_midi(), "midi-write: device not open");
+
+	audio.write_midi(command, data1, data2);
+	return Atom{};
+}
+
+static Atom midi_close(VmState&)
+{
+	audio.close_midi();
 	return Atom{};
 }
 
 static bool adlib_reset(VmState&)
 {
-	if (!start_audio())
-	{
-		return false;
-	}
-
-	const std::lock_guard<std::mutex> held{audio.lock};
-	audio.adlib.reset();
-	audio.adlib_step = 0.0;
-	audio.adlib_phase = 1.0;
-	audio.adlib_sample = 0.0f;
-
-	return true;
+	return audio.reset_adlib();
 }
 
 static Atom adlib_write(VmState& s, Atom register_value, Atom data_value)
 {
 	uint8_t register_byte{as_uint8_or_die(s, register_value)};
 	uint8_t data_byte{as_uint8_or_die(s, data_value)};
-	JET_DIE_UNLESS(&s, start_audio(), "adlib-write: audio device is unavailable");
-
-	const std::lock_guard<std::mutex> held{audio.lock};
-	audio.adlib.write_address(register_byte);
-	audio.adlib.write_data(data_byte);
-
+	JET_DIE_UNLESS(&s, audio.write_adlib(register_byte, data_byte), "adlib-write: audio device is unavailable");
 	return Atom{};
 }
 
@@ -705,36 +624,26 @@ static Atom set_sound_attenuation(VmState& s, Atom left, Atom right)
 	int right_step{static_cast<int>(slow_unbox<Number>(s, right))};
 	JET_DIE_UNLESS(
 		&s,
-		left_step >= 0 && left_step <= MAX_ATTENUATION && right_step >= 0
-		&& right_step <= MAX_ATTENUATION,
+		left_step >= 0 && left_step <= dos::Audio::MAX_ATTENUATION &&
+		right_step >= 0 && right_step <= dos::Audio::MAX_ATTENUATION,
 		"set-sound-attenuation: {} and {}, expected 0 to {}",
 		left_step,
 		right_step,
-		MAX_ATTENUATION);
+		dos::Audio::MAX_ATTENUATION);
 
-	const std::lock_guard<std::mutex> held{audio.lock};
-	audio.left = static_cast<float>(MAX_ATTENUATION - left_step) / MAX_ATTENUATION;
-	audio.right = static_cast<float>(MAX_ATTENUATION - right_step) / MAX_ATTENUATION;
-
+	audio.attenuate(left_step, right_step);
 	return Atom{};
 }
 
 static Atom stop_sound(VmState& s, Atom channel)
 {
-	size_t slot{voice_index(s, channel)};
-
-	const std::lock_guard<std::mutex> held{audio.lock};
-	audio.voices[slot].playing = false;
-
+	audio.stop(voice_index(s, channel));
 	return Atom{};
 }
 
 static bool sound_playing(VmState& s, Atom channel)
 {
-	size_t slot{voice_index(s, channel)};
-
-	const std::lock_guard<std::mutex> held{audio.lock};
-	return audio.voices[slot].playing;
+	return audio.playing(voice_index(s, channel));
 }
 
 static Atom button_event(VmState& state, bool down, std::string_view name)
@@ -854,6 +763,14 @@ void init_dos(VmState& s)
 	env.bind("dos:dequeue-mouse-event", make_prim<dequeue_mouse_event>(s));
 	env.bind("dos:play-sound", make_prim<play_sound>(s));
 	env.bind("dos:stop-sound", make_prim<stop_sound>(s));
+	env.bind("dos:pcm-open", make_prim<pcm_open>(s));
+	env.bind("dos:pcm-write", make_prim<pcm_write>(s));
+	env.bind("dos:pcm-queued", make_prim<pcm_queued>(s));
+	env.bind("dos:pcm-clear", make_prim<pcm_clear>(s));
+	env.bind("dos:pcm-close", make_prim<pcm_close>(s));
+	env.bind("dos:midi-open", make_prim<midi_open>(s));
+	env.bind("dos:midi-write", make_prim<midi_write>(s));
+	env.bind("dos:midi-close", make_prim<midi_close>(s));
 	env.bind("dos:adlib-reset", make_prim<adlib_reset>(s));
 	env.bind("dos:adlib-write", make_prim<adlib_write>(s));
 	env.bind("dos:set-sound-attenuation", make_prim<set_sound_attenuation>(s));

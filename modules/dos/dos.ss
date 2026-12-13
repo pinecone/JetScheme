@@ -17,6 +17,23 @@
 (define dos:dequeue-mouse-event (%prim "dos:dequeue-mouse-event"))
 (define dos:play-sound (%prim "dos:play-sound"))
 (define dos:stop-sound (%prim "dos:stop-sound"))
+;; One signed 16-bit little-endian stereo stream, independent of digi and pc.
+;; (dos:pcm-open hertz capacity) returns #f if the stream is unavailable.
+;; (dos:pcm-write bytes start count) copies as many frames as fit and returns
+;; the number copied. Capacity, start, count and queued are all in frames.
+(define dos:pcm-open (%prim "dos:pcm-open"))
+(define dos:pcm-write (%prim "dos:pcm-write"))
+(define dos:pcm-queued (%prim "dos:pcm-queued"))
+(define dos:pcm-clear (%prim "dos:pcm-clear"))
+(define dos:pcm-close (%prim "dos:pcm-close"))
+
+;; (dos:midi-open bytes) loads a trusted SF2 bank and returns #f if unavailable.
+;; (dos:midi-write status data1 data2) sends one channel message immediately.
+;; Supply zero for unused data. TinySoundFont ignores pressure and unsupported controls.
+(define dos:midi-open (%prim "dos:midi-open"))
+(define dos:midi-write (%prim "dos:midi-write"))
+(define dos:midi-close (%prim "dos:midi-close"))
+
 (define dos:adlib-reset (%prim "dos:adlib-reset"))
 (define dos:adlib-write (%prim "dos:adlib-write"))
 (define dos:set-sound-attenuation (%prim "dos:set-sound-attenuation"))

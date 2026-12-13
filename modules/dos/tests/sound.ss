@@ -2,5 +2,9 @@
 ($check (not (dos:sound-playing? 'pc)))
 (dos:stop-sound 'digi)
 (dos:stop-sound 'pc)
+
+(dos:midi-close)
+($check (not (dos:midi-open (bytevector 1 2 3))))
+(dos:pcm-close)
 ($check (not (dos:sound-playing? 'digi)))
 ($check (not (dos:sound-playing? 'pc)))
