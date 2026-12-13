@@ -48,9 +48,8 @@
   (and (renderable-publication? publication)
        (let* ((cabinet (ref replay 'cabinet))
               (renderer (ref cabinet 'renderer))
-              (frame (draw-grid-publication! renderer publication))
-              (pixels (ref frame 'pixels)))
-         (bytevector-copy! (ref (ref replay 'frame) 'pixels) 0 pixels 0 (bytevector-length pixels))
+              (frame (draw-grid-publication! renderer publication)))
+         (setf! replay 'frame frame)
          #t)))
 
 (define (sample-scripted-input! cabinet input)

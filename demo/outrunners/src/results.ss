@@ -372,7 +372,7 @@
     (clear-sprite-layer! sprites)
     (when (or (eq? phase 'world) (eq? phase 'route) (eq? phase 'overview))
       ;; 0x391b and 0x3fe0 write the backdrop at palette address 0x601c00.
-      (setf! (ref view 'palette) 3584
+      (setf! (writable-palette! view) 3584
              (if (or (and (eq? phase 'world) (>= age 30)) (eq? phase 'route)
                      (and (eq? phase 'overview) (< age 9))) 32480 0)))
     (cond ((eq? phase 'world)

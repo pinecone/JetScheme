@@ -176,8 +176,9 @@
           (title-traffic! scene program walk)
           (when (>= walk 45) (title-logo! scene roms (- walk 45)))))
     (queue-grid-batches! sprites (attract-prompt roms walk))
-    (draw-sprite-layer! sprites)
-    (compose-race! view (race-mixer-palette (ref view 'palette) offset))))
+    (compose-layers-with-sprites! view (race-mixer-palette (ref view 'palette) offset) front back
+                                  (bitwise-and (rom-u16 program 68936) 15)
+                                  (bitwise-and (rom-u16 program 68932) 15))))
 
 ;; 0x2d14 selects the settled panorama and starts its palette callbacks.
 (define (make-record-scene art index)
@@ -217,8 +218,10 @@
           (attract-sprite! scene 414 (word (+ 12328 slot)) (max 4 (- 9 (max 0 (- motion 16))))
                            (word (+ 12280 slot)) (* 16 (min 17 (+ motion 1) (- 52 motion))) 136 80))))
     (queue-grid-batches! sprites (attract-prompt roms walk))
-    (draw-sprite-layer! sprites)
-    (compose-race! view (race-mixer-palette (ref view 'palette) offset))))
+    (compose-layers-with-sprites! view (race-mixer-palette (ref view 'palette) offset)
+                                  (ref (ref view 'road) 'pixels) (ref view 'background)
+                                  (bitwise-and (rom-u16 program 68936) 15)
+                                  (bitwise-and (rom-u16 program 68932) 15))))
 
 ;; 0x8cc states 2..5. The ten destination records rotate independently
 ;; of the eight cars; 0x271f shows three destinations on each visit.

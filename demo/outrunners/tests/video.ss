@@ -73,7 +73,10 @@
 
 ;; Priority 6 is above the panorama but below the road. The same color
 ;; in group 1 has priority 10 and replaces the road.
-(let ((words (ref sprites 'pixels)))
+(let ((words (ref sprites 'pixels))
+      (video (still-video view rows 5)))
+  (draw-background! view video scroll)
+  (draw-road-layer! (ref view 'road) rows (ref video 'road-pages))
   (setf! words 160 42693)
   (setf! words 480 42693)
   (compose-race! view (ref view 'palette))
