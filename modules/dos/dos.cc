@@ -59,14 +59,21 @@ void main() {
 	// Adapted from Timothy Lottes's public-domain CRT shader.
 	constexpr char CRT_FRAGMENT_SOURCE[]{
 		R"(
+#ifdef ARCADE
+const float HARD_PIXEL = -2.4;
+const float BLOOM_AMOUNT = 0.18;
+const float MASK_DARK = 0.78;
+const float MASK_LIGHT = 1.22;
+#else
 const float HARD_SCAN = -8.0;
 const float HARD_PIXEL = -3.0;
-const float HARD_BLOOM_PIXEL = -1.5;
-const float HARD_BLOOM_SCAN = -2.0;
 const float BLOOM_AMOUNT = 0.15;
-const vec2 WARP = vec2(0.00375, 0.005);
 const float MASK_DARK = 0.5;
 const float MASK_LIGHT = 1.5;
+#endif
+const float HARD_BLOOM_PIXEL = -1.5;
+const float HARD_BLOOM_SCAN = -2.0;
+const vec2 WARP = vec2(0.00375, 0.005);
 
 vec3 decode(vec3 signal) {
   return mix(signal / 12.92, pow((signal + 0.055) / 1.055, vec3(2.4)),
@@ -126,7 +133,7 @@ vec3 phosphors(vec2 position) {
 void main() {
   vec2 size = vec2(textureSize(pixels, 0));
   vec2 output_size = 1.0 / fwidth(uv);
-  float aspect = size.x / (size.y * 1.2);
+  float aspect = size.x / (size.y * PIXEL_HEIGHT);
   float output_aspect = output_size.x / output_size.y;
   vec2 fit = max(vec2(output_aspect / aspect, aspect / output_aspect), vec2(1.0));
   vec2 centered = (uv * 2.0 - 1.0) * fit;
@@ -137,7 +144,11 @@ void main() {
     return;
   }
 
+#ifdef ARCADE
+  int repeat = 1;
+#else
   int repeat = size.y <= 240.0 ? 2 : 1;
+#endif
   vec2 position = sample_uv * size * vec2(1.0, float(repeat));
   ivec2 center = ivec2(floor(position));
   vec2 distance = vec2(0.5) - fract(position);
@@ -149,7 +160,13 @@ void main() {
     if (abs(row) <= 1) {
       int radius = row == 0 ? 2 : 1;
       vec3 row_color = horizontal(row_position, distance.x, radius, HARD_PIXEL, repeat);
+#ifdef ARCADE
+      float brightness = dot(row_color, vec3(0.2126, 0.7152, 0.0722));
+      float hardness = mix(-9.0, -5.0, sqrt(brightness));
+      light += row_color * gaussian(row_distance, hardness);
+#else
       light += row_color * gaussian(row_distance, HARD_SCAN);
+#endif
     }
     bool outer = abs(row) == 2;
     vec3 row_glow = horizontal(row_position, distance.x, outer ? 2 : 3,
@@ -164,7 +181,8 @@ void main() {
 	enum class ScreenEmulation
 	{
 		None,
-		Crt
+		Crt,
+		Arcade
 	};
 
 	struct Video
@@ -187,6 +205,11 @@ void main() {
 		bool palette_dirty{};
 		uint8_t rgba[PALETTE_COLORS * 4]{};
 		dos::Input input;
+
+		double pixel_height() const
+		{
+			return screen_emulation == ScreenEmulation::Arcade ? 1.0 : PIXEL_ASPECT;
+		}
 	};
 
 	Video video{};
@@ -345,8 +368,13 @@ void main() {
 			{
 				fragment_source += "#define DIRECT_COLOR\n";
 			}
+			if (video.screen_emulation == ScreenEmulation::Arcade)
+			{
+				fragment_source += "#define ARCADE\n";
+			}
+			fragment_source += "#define PIXEL_HEIGHT " + std::to_string(video.pixel_height()) + "\n";
 			fragment_source += FRAGMENT_INPUTS;
-			fragment_source += video.screen_emulation == ScreenEmulation::Crt ? CRT_FRAGMENT_SOURCE : PLAIN_FRAGMENT_SOURCE;
+			fragment_source += video.screen_emulation == ScreenEmulation::None ? PLAIN_FRAGMENT_SOURCE : CRT_FRAGMENT_SOURCE;
 
 			sg_shader_desc shader{};
 			shader.vertex_func.source = VERTEX_SOURCE;
@@ -423,9 +451,13 @@ static Atom frame_loop(
 	{
 		video.screen_emulation = ScreenEmulation::Crt;
 	}
+	else if (emulation_name == "arcade")
+	{
+		video.screen_emulation = ScreenEmulation::Arcade;
+	}
 	else
 	{
-		JET_DIE(&s, "frame-loop: unknown screen emulation '{}', expected 'none' or 'crt'", emulation_name);
+		JET_DIE(&s, "frame-loop: unknown screen emulation '{}', expected 'none', 'crt' or 'arcade'", emulation_name);
 	}
 
 	double columns{slow_unbox<Number>(s, width)};
@@ -433,7 +465,7 @@ static Atom frame_loop(
 	JET_DIE_UNLESS(
 		&s,
 		columns >= 1 && columns <= INT32_MAX / WINDOW_SCALE && columns == std::floor(columns)
-		&& rows >= 1 && rows <= INT32_MAX / (WINDOW_SCALE * PIXEL_ASPECT) && rows == std::floor(rows),
+		&& rows >= 1 && rows <= INT32_MAX / (WINDOW_SCALE * video.pixel_height()) && rows == std::floor(rows),
 		"frame-loop: invalid window dimensions {}x{}", columns, rows);
 	video.vm = &s;
 	video.frame_proc = frame;
@@ -449,7 +481,7 @@ static Atom frame_loop(
 	app.cleanup_cb = cleanup_cb;
 	app.event_cb = event_cb;
 	app.width = video.width * WINDOW_SCALE;
-	app.height = static_cast<int>(video.height * WINDOW_SCALE * PIXEL_ASPECT);
+	app.height = static_cast<int>(video.height * WINDOW_SCALE * video.pixel_height());
 	app.fullscreen = unbox<bool>(fullscreen);
 	app.window_title = slow_unbox<String>(s, title)->c_str();
 	app.logger.func = slog_func;
