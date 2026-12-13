@@ -13,6 +13,7 @@
 #include "sokol/sokol_log.h"
 
 #include <cmath>
+#include <string>
 #include <string_view>
 
 namespace
@@ -33,27 +34,31 @@ void main() {
 }
 )"};
 
-	constexpr char PLAIN_FRAGMENT_SOURCE[]{
+	constexpr char FRAGMENT_INPUTS[]{
 		R"(
-#version 410
-uniform sampler2D indices;
+uniform sampler2D pixels;
+#ifndef DIRECT_COLOR
 uniform sampler2D palette;
+#endif
 in vec2 uv;
 out vec4 color;
+)"};
+
+	constexpr char PLAIN_FRAGMENT_SOURCE[]{
+		R"(
 void main() {
-  float index = texture(indices, uv).r;
+#ifdef DIRECT_COLOR
+  color = vec4(texture(pixels, uv).rgb, 1.0);
+#else
+  float index = texture(pixels, uv).r;
   color = texture(palette, vec2(index * (255.0 / 256.0) + (0.5 / 256.0), 0.5));
+#endif
 }
 )"};
 
 	// Adapted from Timothy Lottes's public-domain CRT shader.
 	constexpr char CRT_FRAGMENT_SOURCE[]{
 		R"(
-#version 410
-uniform sampler2D indices;
-uniform sampler2D palette;
-in vec2 uv;
-out vec4 color;
 const float HARD_SCAN = -8.0;
 const float HARD_PIXEL = -3.0;
 const float HARD_BLOOM_PIXEL = -1.5;
@@ -75,14 +80,18 @@ vec3 encode(vec3 light) {
 }
 
 vec3 fetch(ivec2 position, int repeat) {
-  ivec2 size = textureSize(indices, 0);
+  ivec2 size = textureSize(pixels, 0);
   ivec2 raster = size * ivec2(1, repeat);
   if (any(lessThan(position, ivec2(0))) || any(greaterThanEqual(position, raster))) {
     return vec3(0.0);
   }
   position.y /= repeat;
-  int index = int(texelFetch(indices, position, 0).r * 255.0 + 0.5);
+#ifdef DIRECT_COLOR
+  return decode(texelFetch(pixels, position, 0).rgb);
+#else
+  int index = int(texelFetch(pixels, position, 0).r * 255.0 + 0.5);
   return decode(texelFetch(palette, ivec2(index, 0), 0).rgb);
+#endif
 }
 
 float gaussian(float distance, float hardness) {
@@ -115,7 +124,7 @@ vec3 phosphors(vec2 position) {
 }
 
 void main() {
-  vec2 size = vec2(textureSize(indices, 0));
+  vec2 size = vec2(textureSize(pixels, 0));
   vec2 output_size = 1.0 / fwidth(uv);
   float aspect = size.x / (size.y * 1.2);
   float output_aspect = output_size.x / output_size.y;
@@ -164,12 +173,14 @@ void main() {
 		Atom frame_proc{};
 		int width{};
 		int height{};
-		sg_image indices{};
+		sg_pixel_format format{SG_PIXELFORMAT_NONE};
+		sg_image framebuffer{};
 		sg_image palette{};
-		sg_view index_view{};
+		sg_view framebuffer_view{};
 		sg_view palette_view{};
 		sg_sampler sampler{};
-		sg_pipeline pipeline{};
+		sg_pipeline indexed_pipeline{};
+		sg_pipeline rgba_pipeline{};
 		sg_buffer quad{};
 		ScreenEmulation screen_emulation{ScreenEmulation::None};
 		bool ready{};
@@ -254,19 +265,40 @@ void main() {
 		JET_DIE(&s, "sound channel: unknown channel '{}', expected 'digi or 'pc", name);
 	}
 
-	void make_framebuffer()
+	void set_framebuffer(int width, int height, sg_pixel_format format)
 	{
-		sg_image_desc index_image{};
-		index_image.type = SG_IMAGETYPE_2D;
-		index_image.usage.stream_update = true;
-		index_image.width = video.width;
-		index_image.height = video.height;
-		index_image.pixel_format = SG_PIXELFORMAT_R8;
-		video.indices = sg_make_image(&index_image);
+		if (width == video.width && height == video.height && format == video.format)
+		{
+			return;
+		}
 
-		sg_view_desc index_view{};
-		index_view.texture.image = video.indices;
-		video.index_view = sg_make_view(&index_view);
+		if (format != SG_PIXELFORMAT_NONE)
+		{
+			sg_image_desc image{};
+			image.type = SG_IMAGETYPE_2D;
+			image.usage.stream_update = true;
+			image.width = width;
+			image.height = height;
+			image.pixel_format = format;
+			sg_image framebuffer{sg_make_image(&image)};
+			JET_DIE_UNLESS(video.vm, sg_query_image_state(framebuffer) == SG_RESOURCESTATE_VALID, "framebuffer: image creation failed");
+
+			sg_view_desc view{};
+			view.texture.image = framebuffer;
+			sg_view framebuffer_view{sg_make_view(&view)};
+			JET_DIE_UNLESS(video.vm, sg_query_view_state(framebuffer_view) == SG_RESOURCESTATE_VALID, "framebuffer: view creation failed");
+
+			if (video.format != SG_PIXELFORMAT_NONE)
+			{
+				sg_destroy_view(video.framebuffer_view);
+				sg_destroy_image(video.framebuffer);
+			}
+			video.framebuffer = framebuffer;
+			video.framebuffer_view = framebuffer_view;
+		}
+		video.format = format;
+		video.width = width;
+		video.height = height;
 	}
 
 	void init_cb()
@@ -275,7 +307,8 @@ void main() {
 		setup.logger.func = slog_func;
 		setup.environment = sglue_environment();
 		sg_setup(&setup);
-		make_framebuffer();
+		int limit{sg_query_limits().max_image_size_2d};
+		JET_DIE_UNLESS(video.vm, video.width <= limit && video.height <= limit, "frame-loop: framebuffer exceeds {}", limit);
 
 		sg_image_desc palette_image{};
 		palette_image.type = SG_IMAGETYPE_2D;
@@ -305,16 +338,24 @@ void main() {
 		quad.data.size = sizeof(corners);
 		video.quad = sg_make_buffer(&quad);
 
-		auto&& make_pipeline = [](const char* fragment_source)
+		auto&& make_pipeline = [](bool indexed)
 		{
+			std::string fragment_source{"#version 410\n"};
+			if (!indexed)
+			{
+				fragment_source += "#define DIRECT_COLOR\n";
+			}
+			fragment_source += FRAGMENT_INPUTS;
+			fragment_source += video.screen_emulation == ScreenEmulation::Crt ? CRT_FRAGMENT_SOURCE : PLAIN_FRAGMENT_SOURCE;
+
 			sg_shader_desc shader{};
 			shader.vertex_func.source = VERTEX_SOURCE;
-			shader.fragment_func.source = fragment_source;
+			shader.fragment_func.source = fragment_source.c_str();
 			shader.attrs[0].base_type = SG_SHADERATTRBASETYPE_FLOAT;
 			shader.attrs[0].glsl_name = "pos";
 			shader.samplers[0].stage = SG_SHADERSTAGE_FRAGMENT;
 			shader.samplers[0].sampler_type = SG_SAMPLERTYPE_FILTERING;
-			for (size_t slot{0}; slot < 2; slot++)
+			for (size_t slot{0}; slot < (indexed ? 2u : 1u); slot++)
 			{
 				shader.views[slot].texture.stage = SG_SHADERSTAGE_FRAGMENT;
 				shader.views[slot].texture.image_type = SG_IMAGETYPE_2D;
@@ -323,8 +364,11 @@ void main() {
 				shader.texture_sampler_pairs[slot].view_slot = static_cast<uint8_t>(slot);
 				shader.texture_sampler_pairs[slot].sampler_slot = 0;
 			}
-			shader.texture_sampler_pairs[0].glsl_name = "indices";
-			shader.texture_sampler_pairs[1].glsl_name = "palette";
+			shader.texture_sampler_pairs[0].glsl_name = "pixels";
+			if (indexed)
+			{
+				shader.texture_sampler_pairs[1].glsl_name = "palette";
+			}
 
 			sg_pipeline_desc pipeline{};
 			pipeline.shader = sg_make_shader(&shader);
@@ -333,10 +377,8 @@ void main() {
 			return sg_make_pipeline(&pipeline);
 		};
 
-		const char* fragment_source = video.screen_emulation == ScreenEmulation::Crt
-			? CRT_FRAGMENT_SOURCE
-			: PLAIN_FRAGMENT_SOURCE;
-		video.pipeline = make_pipeline(fragment_source);
+		video.indexed_pipeline = make_pipeline(true);
+		video.rgba_pipeline = make_pipeline(false);
 
 		video.ready = true;
 		video.palette_dirty = true;
@@ -386,16 +428,17 @@ static Atom frame_loop(
 		JET_DIE(&s, "frame-loop: unknown screen emulation '{}', expected 'none' or 'crt'", emulation_name);
 	}
 
-	video.vm = &s;
-	video.frame_proc = frame;
-	video.width = static_cast<int>(slow_unbox<Number>(s, width));
-	video.height = static_cast<int>(slow_unbox<Number>(s, height));
+	double columns{slow_unbox<Number>(s, width)};
+	double rows{slow_unbox<Number>(s, height)};
 	JET_DIE_UNLESS(
 		&s,
-		video.width > 0 && video.height > 0,
-		"frame-loop: window is {}x{}",
-		video.width,
-		video.height);
+		columns >= 1 && columns <= INT32_MAX / WINDOW_SCALE && columns == std::floor(columns)
+		&& rows >= 1 && rows <= INT32_MAX / (WINDOW_SCALE * PIXEL_ASPECT) && rows == std::floor(rows),
+		"frame-loop: invalid window dimensions {}x{}", columns, rows);
+	video.vm = &s;
+	video.frame_proc = frame;
+	video.width = static_cast<int>(columns);
+	video.height = static_cast<int>(rows);
 	JET_DIE_UNLESS(&s, is_type<jet::Type::Boolean>(fullscreen), "frame-loop: fullscreen expects a boolean");
 
 	s.stack_top = s.stack_base + s.frames.back().top;
@@ -439,37 +482,31 @@ static Atom set_framebuffer_size(VmState& vm, Atom width, Atom height)
 		&& rows >= 1 && rows <= limit && rows == std::floor(rows),
 		"set-framebuffer-size: dimensions must be integers from 1 to {}",
 		limit);
-	if (columns == video.width && rows == video.height)
-	{
-		return Atom{};
-	}
-
-	sg_destroy_view(video.index_view);
-	sg_destroy_image(video.indices);
-	video.width = static_cast<int>(columns);
-	video.height = static_cast<int>(rows);
-	make_framebuffer();
+	set_framebuffer(static_cast<int>(columns), static_cast<int>(rows), video.format);
 	return Atom{};
 }
 
-static Atom display_framebuffer(VmState& s, Atom pixels)
+static Atom present(VmState& state, Atom pixels, sg_pixel_format format)
 {
-	JET_DIE_UNLESS(&s, video.ready, "display-framebuffer: no window; call frame-loop first");
+	bool indexed{format == SG_PIXELFORMAT_R8};
+	const char* name{indexed ? "display-framebuffer" : "display-framebuffer-rgba"};
+	JET_DIE_UNLESS(&state, video.ready, "{}: no window; call frame-loop first", name);
 
-	ByteVector& bytes{*slow_unbox<ByteVector>(s, pixels)};
-	size_t expected{static_cast<size_t>(video.width) * static_cast<size_t>(video.height)};
-	JET_DIE_UNLESS(
-		&s,
-		bytes.size() == expected,
-		"display-framebuffer: {} bytes, expected {}",
-		bytes.size(),
-		expected);
+	const ByteVector& bytes{*slow_unbox<ByteVector>(state, pixels)};
+	size_t stride{indexed ? 1u : 4u};
+	size_t width{static_cast<size_t>(video.width)};
+	size_t height{static_cast<size_t>(video.height)};
+	JET_DIE_UNLESS(&state, width <= SIZE_MAX / stride / height, "{}: framebuffer too large", name);
+	size_t expected{width * height * stride};
+	JET_DIE_UNLESS(&state, bytes.size() == expected, "{}: {} bytes, expected {}", name, bytes.size(), expected);
+
+	set_framebuffer(video.width, video.height, format);
 
 	sg_image_data upload{};
 	upload.mip_levels[0] = sg_range{bytes.data(), bytes.size()};
-	sg_update_image(video.indices, &upload);
+	sg_update_image(video.framebuffer, &upload);
 
-	if (video.palette_dirty)
+	if (indexed && video.palette_dirty)
 	{
 		sg_image_data palette_upload{};
 		palette_upload.mip_levels[0] = sg_range{video.rgba, sizeof(video.rgba)};
@@ -485,10 +522,13 @@ static Atom display_framebuffer(VmState& s, Atom pixels)
 
 	sg_bindings bindings{};
 	bindings.vertex_buffers[0] = video.quad;
-	bindings.views[0] = video.index_view;
-	bindings.views[1] = video.palette_view;
+	bindings.views[0] = video.framebuffer_view;
+	if (indexed)
+	{
+		bindings.views[1] = video.palette_view;
+	}
 	bindings.samplers[0] = video.sampler;
-	sg_apply_pipeline(video.pipeline);
+	sg_apply_pipeline(indexed ? video.indexed_pipeline : video.rgba_pipeline);
 	sg_apply_bindings(&bindings);
 	sg_draw(0, 4, 1);
 
@@ -496,6 +536,16 @@ static Atom display_framebuffer(VmState& s, Atom pixels)
 	sg_commit();
 
 	return Atom{};
+}
+
+static Atom display_framebuffer(VmState& state, Atom pixels)
+{
+	return present(state, pixels, SG_PIXELFORMAT_R8);
+}
+
+static Atom display_framebuffer_rgba(VmState& state, Atom pixels)
+{
+	return present(state, pixels, SG_PIXELFORMAT_RGBA8);
 }
 
 static Atom set_palette(VmState& s, Atom colors)
@@ -754,6 +804,7 @@ void init_dos(VmState& s)
 	env.bind("dos:output-height", make_prim<output_height>(s));
 	env.bind("dos:set-framebuffer-size", make_prim<set_framebuffer_size>(s));
 	env.bind("dos:display-framebuffer", make_prim<display_framebuffer>(s));
+	env.bind("dos:display-framebuffer-rgba", make_prim<display_framebuffer_rgba>(s));
 	env.bind("dos:set-palette", make_prim<set_palette>(s));
 	env.bind("dos:key-down?", make_prim<key_down>(s));
 	env.bind("dos:dequeue-key-event", make_prim<dequeue_key_event>(s));

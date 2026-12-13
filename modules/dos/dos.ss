@@ -3,6 +3,8 @@
 (define dos:output-height (%prim "dos:output-height"))
 (define dos:set-framebuffer-size (%prim "dos:set-framebuffer-size"))
 (define dos:display-framebuffer (%prim "dos:display-framebuffer"))
+;; Top row first, four bytes per pixel (R G B A). Presentation is opaque.
+(define dos:display-framebuffer-rgba (%prim "dos:display-framebuffer-rgba"))
 (define dos:set-palette (%prim "dos:set-palette"))
 (define dos:key-down? (%prim "dos:key-down?"))
 ;; Oldest #(down key) or #(up key) for a key named by dos:key-down?, or #f.
