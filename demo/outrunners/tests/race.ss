@@ -161,6 +161,8 @@
          (crash (ref cabinet 'crash)) (hit #f) (impact-speed 0)
          (passed? #f) (roadside? #f) (traffic? #f)
          (audio (and (zero? route) (make-race-audio (read-multipcm-samples roms))))
+         (wide (and (or (= route 0) (= route 28)) (make-grid-renderer (make-race-view-in art 0 358))))
+         (crop (and wide (make-bytevector (* 320 224 4) 0)))
          (broadcasts '()))
     (define (check condition reason)
       (unless condition
@@ -189,6 +191,12 @@
              (set! hit #f))))
     (define (step!)
       (let ((publication (race-walk! cabinet input)))
+        (when (and wide (ref publication 'rows)
+                   (or (zero? (modulo walk 300))
+                       (and (eq? 'entering (ref split 'mode)) (= 179 (ref split 'hold)))))
+          (let ((native (draw-grid-publication! (ref cabinet 'renderer) publication)))
+            (copy-rgba-center! crop 320 (draw-grid-publication! wide publication) 358)
+            (check (equal? native crop) 'widescreen-center)))
         (when audio
           (let ((cue (ref publication 'sound-command)) (sound (ref cabinet 'sound))
                 (music (ref audio 'music)))

@@ -307,6 +307,9 @@
         (loop (cdr remaining) (min depth key))))))
 
 (define (queue-grid-batches! sprites batches)
+  (queue-grid-batches-clipped! sprites batches #f))
+
+(define (queue-grid-batches-clipped! sprites batches center-only?)
   (for-each
     (lambda (batch)
       (let ((parts (ref batch 'parts)))
@@ -315,7 +318,8 @@
                     (let ((rect (ref parts index)))
                       (set-sprite-rectangle! draw (ref rect 'part) (ref rect 'palette)
                                              (ref rect 'x) (ref rect 'y)
-                                             (ref rect 'width) (ref rect 'height)))))
+                                             (ref rect 'width) (ref rect 'height))
+                      (setf! draw 'center-only? center-only?))))
           (error "OutRunners batch exceeds sprite list"))))
     batches))
 
@@ -328,13 +332,13 @@
     (when group
       (let ((camera (ref (ref group 'shot) 'camera)) (entry (ref group 'entry)))
         (queue-grid-clips! sprites (ref group 'clips) (ref (ref group 'shot) 'horizon))
-        (queue-grid-batches! sprites (ref group 'hud))
+        (queue-grid-batches-clipped! sprites (ref group 'hud) #t)
         (when entry
           (rotate-camera! rotation (ref roms 'data) camera)
           (when (eq? 'full (queue-grid-car! sprites roms camera rotation entry))
             (error "OutRunners grid exceeds sprite list")))
         (queue-grid-batches! sprites (ref group 'scenery))
-        (queue-grid-batches! sprites (ref group 'titles))))
+        (queue-grid-batches-clipped! sprites (ref group 'titles) #t)))
     (draw-race-view! view rows video scroll)))
 
 ;; Explicit same-sample composition, without assuming a display schedule.

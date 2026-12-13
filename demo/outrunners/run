@@ -14,11 +14,14 @@ else
   echo "   or set OUTRUNNERS_JP and OUTRUNNERS_WORLD" >&2
   exit 2
 fi
-case ${1:-none} in
-  none|crt)
+if [ "$#" -eq 0 ]; then
+  set -- wide
+fi
+case $1 in
+  none|crt|wide)
     saves=${XDG_DATA_HOME:-$HOME/.local/share}/jetscheme/outrunners
     if mkdir -p "$saves" && [ -w "$saves" ]; then
-      set -- "${1:-none}" "$saves/records"
+      set -- "$1" "$saves/records"
     else
       echo 'OutRunners: cannot save records; using memory only' >&2
     fi ;;

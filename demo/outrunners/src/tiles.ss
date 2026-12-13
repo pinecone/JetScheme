@@ -75,6 +75,9 @@
 ;; Initial NBG0..3 settings: unit zoom, normal orientation.
 ;; Store palette indices until mixing. A transparent pen is not index zero.
 (define (draw-tile-line! tiles bank pages pixels y start source-y control)
+  (draw-tile-span! tiles bank pages pixels 320 y start source-y control))
+
+(define (draw-tile-span! tiles bank pages pixels width y start source-y control)
   (let* ((pair (if (zero? (bitwise-and source-y 256)) 0 2))
          (left (ref pages pair)) (right (ref pages (+ pair 1)))
          (names (* 64 (quotient (bitwise-and source-y 255) 16)))
@@ -82,9 +85,9 @@
          (base (* 64 (bitwise-and control 240)))
          (shift (- (bitwise-and (quotient control 256) 3)))
          (bank-tiles (* bank 8192))
-         (dest-end (* 320 (+ y 1))))
+         (dest-end (* width (+ y 1))))
     ;; Walk one 16-pixel tile span at a time instead of re-reading the map per pixel.
-    (let spans ((dest (* 320 y)) (sx (bitwise-and start 1023)))
+    (let spans ((dest (* width y)) (sx (bitwise-and start 1023)))
       (when (< dest dest-end)
         (let* ((page (if (< sx 512) left right))
                (entry (+ names (* 2 (quotient (bitwise-and sx 511) 16))))

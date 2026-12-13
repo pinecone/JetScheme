@@ -5,30 +5,47 @@
 (define RaceArt (struct 'RaceArt '(roms road sprites)))
 (define RaceVideo (struct 'RaceVideo '(palette panorama panorama-bank road-pages offset)))
 (define RaceView
-  (struct 'RaceView '(art palette panorama panorama-bank background road sprites pixels
+  (struct 'RaceView '(art palette panorama panorama-bank background road sprites pixels width
                       turn animation fades fade-index lane-palette destination-fades palette-cycles timed-fades panorama-sprites published)))
 (include "panorama.ss")
 (define BackgroundScroll (struct 'BackgroundScroll '(x y)))
+
+;; Copy the common rectangle without touching columns outside it.
+(define (copy-rgba-center! dest dest-width source source-width)
+  (let* ((width (min dest-width source-width)) (bytes (* 4 width))
+         (dest-offset (* 2 (- dest-width width))) (source-offset (* 2 (- source-width width))))
+    (let rows ((y 0))
+      (when (< y 224)
+        (let ((start (+ source-offset (* 4 y source-width))))
+          (bytevector-copy! dest (+ dest-offset (* 4 y dest-width)) source start (+ start bytes)))
+        (rows (+ y 1))))))
 
 (define (read-race-art roms)
   (RaceArt roms (read-road-art roms) (make-sprite-art roms)))
 
 (define (make-layer-view art section palette panorama bank)
-  (RaceView art palette panorama bank (make-vector 71680 #f)
-            (make-road-layer (ref art 'road) section) (make-sprite-layer (ref art 'sprites))
-            (make-bytevector 286720 0) #f #f '() 0 #f '() '() '() '() #f))
+  (make-layer-view-in art section palette panorama bank 320))
+
+(define (make-layer-view-in art section palette panorama bank width)
+  (let ((count (* width 224)))
+    (RaceView art palette panorama bank (make-vector count #f)
+              (make-road-layer-in (ref art 'road) section width) (make-sprite-layer-in (ref art 'sprites) width)
+              (make-bytevector (* count 4) 0) width #f #f '() 0 #f '() '() '() '() #f)))
 
 ;; Section is the header number, not the directory slot (31 aliases 30).
 ;; 0x17858: tile bank for the section's panorama is at 0x17e15[section].
 (define (make-race-view art section)
+  (make-race-view-in art section 320))
+
+(define (make-race-view-in art section width)
   (unless (and (integer? section) (<= 0 section) (<= section 30))
     (error "Invalid OutRunners view section"))
   (let* ((roms (ref art 'roms)) (program (ref roms 'program))
          (panorama (and (positive? section) (ref program (+ 97740 section))))
          (bank (ref program (+ 97813 section)))
          (road (- (rom-u32 program (+ 203832 (* 4 section))) 1048576))
-         (view (make-layer-view art section (make-race-palette roms section panorama)
-                                (read-panorama (ref roms 'data) panorama) bank)))
+         (view (make-layer-view-in art section (make-race-palette roms section panorama)
+                                   (read-panorama (ref roms 'data) panorama) bank width)))
     (setf! view 'lane-palette (- (rom-u32 (ref roms 'data) road) 1048576))
     (schedule-panorama-effects! view section #t)
     (when panorama
@@ -63,10 +80,11 @@
   (let* ((roms (ref (ref view 'art) 'roms)) (tiles (ref roms 'tiles))
          (control (rom-u16 (ref roms 'program) 68932))
          (pages (ref video 'panorama)) (bank (ref video 'panorama-bank))
-         (pixels (ref view 'background)))
+         (pixels (ref view 'background)) (width (ref view 'width))
+         (start (- (ref scroll 'x) (quotient (- width 320) 2))))
     (let loop ((y 0))
       (when (< y 224)
-        (draw-tile-line! tiles bank pages pixels y (ref scroll 'x) (+ y (ref scroll 'y)) control)
+        (draw-tile-span! tiles bank pages pixels width y start (+ y (ref scroll 'y)) control)
         (loop (+ y 1))))
     pixels))
 
@@ -96,7 +114,7 @@
          (prio2 (bitwise-and (rom-u16 program 68902) 15))
          (prio3 (bitwise-and (rom-u16 program 68904) 15)))
     (let loop ((index 0) (offset 0))
-      (when (< index 71680)
+      (when (< index (vector-length road))
         (let* ((surface (ref road index))
                (sprite (ref sprites index)))
           (if (= sprite 65535)

@@ -28,13 +28,13 @@
         (select (+ pair 1))))
     (setf! input 'wheel 128)
     (setf! input 'accelerator 255)
-    (resume-race entry art sections input #f (make-race-audio (read-multipcm-samples roms)))))
+    (resume-race entry art sections input #f (make-race-audio (read-multipcm-samples roms)) 320)))
 
-(define (resume-race entry art sections input interactive? audio)
+(define (resume-race entry art sections input interactive? audio width)
   (GridReplay
-    (resume-local-grid entry (make-grid-renderer (make-race-view art 0))
+    (resume-local-grid entry (make-grid-renderer (make-race-view-in art 0 width))
                        (make-road-window (ref entry 'roms) sections 0 1) 7 0 0)
-    input 0 (make-bytevector (* 320 224 4) 0) interactive? #f audio))
+    input 0 (make-bytevector (* width 224 4) 0) interactive? #f audio))
 
 (define (replay-finished? replay)
   (and (not (ref replay 'interactive?))
@@ -49,7 +49,7 @@
        (let* ((cabinet (ref replay 'cabinet))
               (renderer (ref cabinet 'renderer))
               (frame (draw-grid-publication! renderer publication)))
-         (bytevector-copy! (ref replay 'pixels) 0 frame 0 286720)
+         (bytevector-copy! (ref replay 'pixels) 0 frame 0 (bytevector-length frame))
          #t)))
 
 (define (sample-scripted-input! cabinet input)
@@ -107,12 +107,14 @@
         (else 128)))
 
 (define (run-replay roms art sections mode)
-  (let* ((interactive? (or (eq? mode 'none) (eq? mode 'crt)))
+  (let* ((wide? (eq? mode 'wide)) (width (if wide? 358 320))
+         (interactive? (or wide? (eq? mode 'none) (eq? mode 'crt)))
          (screen (if interactive? 'attract 'race))
          (records (if (and interactive? (= (vector-length argv) 4))
                       (load-destination-records (ref roms 'program) (ref argv 3))
                       (make-destination-records (ref roms 'program))))
-         (attract (and interactive? (make-attract-loop art sections records)))
+         (attract (and interactive? (make-attract-loop art sections records width)))
+         (presentation (and wide? (make-bytevector (* width 224 4) 0)))
          (entry #f) (selection-input #f) (tap #f) (pedal-tap? #f) (previous-frame #f)
          (preview #f)
          (results #f) (results-walk? #t) (results-audio #f)
@@ -143,11 +145,22 @@
       (let ((shift pending-shift))
         (when (eq? 'walk (ref (ref replay 'cabinet) 'half)) (set! pending-shift 0))
         shift))
+    (define (present! frame)
+      (if (and wide? (= (bytevector-length frame) 286720))
+          (begin
+            (copy-rgba-center! presentation width frame 320)
+            (dos:display-framebuffer-rgba presentation))
+          (dos:display-framebuffer-rgba frame)))
     (define (start-selection! frame)
       (set! entry (make-solo-entry art))
       (set! selection-input (make-driver-input))
       (set! tap #f) (set! pedal-tap? #f)
-      (set! previous-frame frame)
+      (set! previous-frame
+        (if (and wide? (> (bytevector-length frame) 286720))
+            (let ((center (make-bytevector 286720 0)))
+              (copy-rgba-center! center 320 frame width)
+              center)
+            frame))
       (set! preview (make-bytevector 286720 0))
       (when attract (leave-attract! attract))
       (set! replay #f)
@@ -168,7 +181,7 @@
           (consume-pcm! (selection-pcm! scene roms) #t)
           (when done?
             (setf! selection-input 'wheel 128)
-            (set! replay (resume-race entry art sections selection-input #t audio))
+            (set! replay (resume-race entry art sections selection-input #t audio width))
             (set! screen 'race) (set! entry #f) (set! previous-frame #f) (set! preview #f)
             (set! last-time (time-monotonic)) (set! accumulator 0.0)))))
     (define (advance-ending!)
@@ -217,7 +230,7 @@
                  (catchup)))
              (unless preview (set! preview (draw-attract! attract)))
              (dos:set-window-title "OutRunners Japan | Enter or Space to start | Esc Quit")
-             (dos:display-framebuffer-rgba preview)))
+             (present! preview)))
           ((eq? screen 'select)
            (let events ((event (dos:dequeue-key-event)))
              (when event
@@ -241,7 +254,7 @@
                (if (eq? (ref (ref entry 'choice) 'stage) 'transmission)
                    "OutRunners Japan | Left Auto / Right Manual | Enter, Space or accelerator to confirm"
                    "OutRunners Japan | Left/Right Car | Enter, Space or accelerator to confirm"))
-             (dos:display-framebuffer-rgba preview)))
+             (present! preview)))
           ((eq? screen 'results)
            (let events ((event (dos:dequeue-key-event)))
              (when event
@@ -276,7 +289,7 @@
                    "OutRunners Japan | Left/Right Letter | Enter Pick | Esc Quit"
                    (if (map-skippable? results) "OutRunners Japan | Enter or Space to skip map | Esc Quit"
                        "OutRunners Japan | Results | Esc Quit")))
-                 (dos:display-framebuffer-rgba
+                 (present!
                    (if replay
                        (draw-finish! results (ref (ref replay 'cabinet) 'renderer) (ref replay 'publication))
                        (draw-results! results))))))
@@ -329,7 +342,7 @@
                                 (number->string (quotient (ref (ref (ref replay 'cabinet) 'vehicle) 'speed) 136)) " km/h"
                                 (cond ((replay-finished? replay) " | End") (paused? " | Paused") (else ""))
                                 " | WASD/Arrows drive | Q/E shift | 1/2/M radio | Space pause | R restart | Esc quit"))
-               (dos:display-framebuffer-rgba (ref replay 'pixels))
+               (present! (ref replay 'pixels))
                (when (and (eq? mode 'once) (replay-finished? replay)) (dos:request-quit))))))))
     (if (eq? mode 'headless)
         (let loop ()
@@ -344,12 +357,12 @@
           (if (replay-finished? replay)
               (begin (when dump-pcm (close-output-port dump-pcm)) (display (ref replay 'steps)) (newline))
               (loop)))
-        (dos:frame-loop "OutRunners Japan" 320 224 (if (eq? mode 'crt) 'arcade 'none) #f frame))))
+        (dos:frame-loop "OutRunners Japan" width 224 (if (or wide? (eq? mode 'crt)) 'arcade 'none) #f frame))))
 
 (unless (<= 2 (vector-length argv) 4)
-  (error "usage: outrunners.ss orunnersj.zip orunners.zip [none|crt [record-prefix] | once | headless [dump-prefix]]"))
-(let ((mode (if (> (vector-length argv) 2) (string->symbol (ref argv 2)) 'none)))
-  (unless (and (or (eq? mode 'none) (eq? mode 'crt) (eq? mode 'once) (eq? mode 'headless))
+  (error "usage: outrunners.ss orunnersj.zip orunners.zip [none|crt|wide [record-prefix] | once | headless [dump-prefix]]"))
+(let ((mode (if (> (vector-length argv) 2) (string->symbol (ref argv 2)) 'wide)))
+  (unless (and (or (eq? mode 'none) (eq? mode 'crt) (eq? mode 'wide) (eq? mode 'once) (eq? mode 'headless))
                (or (< (vector-length argv) 4) (not (eq? mode 'once))))
     (error "Invalid OutRunners replay mode"))
   (let ((roms (load-roms (ref argv 0) (ref argv 1))))

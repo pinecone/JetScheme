@@ -5,7 +5,10 @@
 (define program (ref roms 'program))
 (define art (read-race-art roms))
 (define records (make-destination-records program))
-(define state (make-attract-loop art (read-course program) records))
+(define sections (read-course program))
+(define state (make-attract-loop art sections records 320))
+(define wide (make-attract-loop art sections records 358))
+(define cropped (make-bytevector 286720 0))
 
 ($check (not (qualifies? records 0 #f)))
 ($check (not (qualifies? records 21 #f)))
@@ -31,6 +34,7 @@
 (define (advance count)
   (when (positive? count)
     (advance-attract! state)
+    (advance-attract! wide)
     (advance (- count 1))))
 
 (define (expect-phase phase)
@@ -38,9 +42,17 @@
   ($check (zero? (ref state 'tick))))
 
 (define (frame)
-  (let ((pixels (draw-attract! state)))
+  (let ((pixels (draw-attract! state)) (expanded (draw-attract! wide)))
     ($check (= 286720 (bytevector-length pixels)))
     ($check (= 255 (ref pixels 3)))
+    (if (and (eq? (ref state 'phase) 'demo) (ref state 'publication)
+             (ref (ref state 'publication) 'rows))
+        (begin
+          ($check (= (* 358 224 4) (bytevector-length expanded)))
+          ($check (= 255 (ref expanded 3)))
+          (copy-rgba-center! cropped 320 expanded 358)
+          ($check (equal? pixels cropped)))
+        ($check (equal? pixels expanded)))
     pixels))
 
 ;; Two different scrolling layers. The first logo pair arrives on walk
