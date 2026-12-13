@@ -5,9 +5,9 @@
 (define RoadRows (struct 'RoadRows '(scroll select fscroll)))
 
 (define (make-road-profile)
-  (let ((points (make-vector 128 #f)))
+  (let ((points (make-vector 512 #f)))
     (let loop ((index 0))
-      (when (< index 128)
+      (when (< index 512)
         (setf! points index (SurfacePoint 0 0 0 0.0))
         (loop (+ index 1))))
     (RoadProfile points 0 0 0 0)))

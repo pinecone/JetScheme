@@ -2,6 +2,7 @@
 (include "roms.ss")
 (include "local-entry.ss")
 (include "results.ss")
+(include "once-inputs.ss")
 
 ;; One step is one 60 Hz publication (alternating VBLANK A after a 30 Hz
 ;; walk and VBLANK B while the other seat is idle), not scanout.
@@ -18,7 +19,7 @@
                (setf! input 'wheel 128)
                (setf! input 'pressed 64))
               ((eq? stage 'transmission)
-               (setf! input 'wheel 0)
+               (setf! input 'wheel 255)
                (setf! input 'pressed (if (zero? (ref choice 'lock)) 64 0)))
               (else
                (setf! input 'wheel 128)
@@ -28,7 +29,7 @@
         (select (+ pair 1))))
     (setf! input 'wheel 128)
     (setf! input 'accelerator 255)
-    (resume-race entry art sections input #f (make-race-audio (read-multipcm-samples roms)) native-viewport)))
+    (resume-race entry art sections input #f (make-race-audio (read-multipcm-samples roms)) wide-viewport)))
 
 (define (resume-race entry art sections input interactive? audio viewport)
   (GridReplay
@@ -38,8 +39,7 @@
 
 (define (replay-finished? replay)
   (and (not (ref replay 'interactive?))
-       (= (ref (ref replay 'cabinet) 'driving-walks) 93)
-       (eq? 'walk (ref (ref replay 'cabinet) 'half))))
+       (results-ready? (ref replay 'cabinet))))
 
 (define (renderable-publication? publication)
   (and publication (ref publication 'rows)))
@@ -54,20 +54,14 @@
          #t)))
 
 (define (sample-scripted-input! cabinet input)
-  (let ((timer (ref cabinet 'timer)) (walks (ref cabinet 'driving-walks)))
-    (cond ((not (eqv? timer 0))
-           (setf! input 'wheel 128)
-           (setf! input 'accelerator 255)
-           (setf! input 'brake 0)
-           (setf! input 'pressed (if (or (eqv? timer 148) (eqv? timer 1)) 16 0)))
-          (else
-           (let ((step (- walks 3)))
-             (setf! input 'wheel (cond ((and (>= step 20) (< step 35)) 64)
-                                       ((and (>= step 45) (< step 60)) 192)
-                                       (else 128)))
-             (setf! input 'brake (if (and (>= step 65) (< step 75)) 200 0))
-             (setf! input 'accelerator (if (and (>= step 65) (< step 75)) 0 255))
-             (setf! input 'pressed (if (= step 15) 16 0)))))))
+  (let* ((walk (ref cabinet 'driving-walks))
+         (wheel (if (< walk (vector-length once-wheel-inputs))
+                    (ref once-wheel-inputs walk)
+                    128)))
+    (setf! input 'accelerator 255)
+    (setf! input 'brake 0)
+    (setf! input 'pressed 0)
+    (setf! input 'wheel wheel)))
 
 ;; Advance simulation by one 60 Hz publication without rasterizing.
 (define (advance-publication! replay roms shift-edge consume-pcm!)
@@ -108,8 +102,9 @@
         (else 128)))
 
 (define (run-replay roms art sections mode)
-  (let* ((wide? (eq? mode 'wide)) (viewport (if wide? wide-viewport native-viewport))
-         (interactive? (or wide? (eq? mode 'none) (eq? mode 'crt)))
+  (let* ((wide? (or (eq? mode 'wide) (eq? mode 'once) (eq? mode 'headless)))
+         (viewport (if wide? wide-viewport native-viewport))
+         (interactive? (or (eq? mode 'wide) (eq? mode 'none) (eq? mode 'crt)))
          (screen (if interactive? 'attract 'race))
          (records (if (and interactive? (= (vector-length argv) 4))
                       (load-destination-records (ref roms 'program) (ref argv 3))
@@ -399,7 +394,7 @@
           (if (replay-finished? replay)
               (begin (when dump-pcm (close-output-port dump-pcm)) (display (ref replay 'steps)) (newline))
               (loop)))
-        (dos:frame-loop "OutRunners Japan" (ref viewport 'width) raster-height (if (or wide? (eq? mode 'crt)) 'arcade 'none) #t frame))))
+        (dos:frame-loop "OutRunners Japan" (ref viewport 'width) raster-height (if (or wide? (eq? mode 'crt) (eq? mode 'once)) 'arcade 'none) #t frame))))
 
 (unless (<= 2 (vector-length argv) 4)
   (error "usage: outrunners.ss orunnersj.zip orunners.zip [none|crt|wide [record-prefix] | once | headless [dump-prefix]]"))
