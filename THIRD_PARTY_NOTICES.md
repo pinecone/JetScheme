@@ -27,6 +27,16 @@ Copyright 2021 Aaron Giles. All rights reserved.
 These files are licensed under the BSD 3-Clause License. The complete license
 is in `vendor/ymfm/LICENSE`.
 
+## TinySoundFont
+
+`vendor/tinysoundfont/tsf.h` is the unmodified SoundFont synthesizer from
+[TinySoundFont v0.9](https://github.com/schellingb/TinySoundFont/tree/a3621a19c6504885cd9583e6e26c35bc954fc8ec).
+
+Copyright 2017–2025 Bernhard Schelling. Based on SFZero, copyright 2012
+Steve Folta. The complete MIT license is in the header.
+
+SHA-256: `70d55963c98f60ebb81518eaa1f25d46888d5180eb5f5289fd6b74ffc177d197`.
+
 ## DeltaBlue
 
 `bench/deltablue.ss`, `bench/deltablue.lua`, and
