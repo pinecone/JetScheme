@@ -122,3 +122,32 @@
       (let ((c 500))
         (+ (f 0) c)))))
 ($check (= 501 r-konst2))
+
+;; A string cannot disappear through literal propagation before the splice.
+(define menu "outer")
+(define (read-menu) menu)
+(define (open! next) (set! menu next))
+(define (check-read menu) (read-menu))
+(define (check-write menu) (open! menu))
+($check (equal? "outer" (check-read "inner")))
+($check (equal? "outer" (let ((menu "inner")) (read-menu))))
+(check-write 42)
+($check (= 42 menu))
+
+(define (product left right) (* left right))
+(define (shadow-product *) (product 6 7))
+($check (= 42 (shadow-product +)))
+($check (= 13 (let ((* +)) (* 6 7))))
+
+(define (shadow-factors factor right)
+  (let ((outer (lambda () factor)))
+    (let ((factor right))
+      (list (* (outer) factor) (* factor factor)))))
+($check (equal? '(42 49) (shadow-factors 6 7)))
+
+(define (two-values value)
+  (let ((read-outer (lambda () value)))
+    (let ((value "inner"))
+      (let loop ((again #t))
+        (if again (loop #f) (list (read-outer) value))))))
+($check (equal? '("outer" "inner") (two-values "outer")))

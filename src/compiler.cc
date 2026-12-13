@@ -360,9 +360,8 @@ struct Expr
 			Slice<std::string_view> params;
 			bool is_variadic;
 			Slice<Expr*> body;
-			Slice<std::string_view> names;
-			Slice<bool> captured_locals;
-			Slice<bool> captured_before_init_locals;
+			uint32_t slot_count;
+			Slice<bool> boxed_locals;
 			Slice<bool> reassigned_after_init_locals;
 			Slice<UpvalueRef> upvalues;
 			std::string_view lambda_name;
@@ -562,6 +561,8 @@ struct ResolvedBinding
 {
 	Expr* lambda;
 	size_t breadth;
+
+	bool operator==(const ResolvedBinding&) const = default;
 };
 
 template <typename T>
@@ -646,7 +647,6 @@ struct Compiler
 	// uniformly as one big nested lambda.
 	std::vector<Expr*> lambdas_;
 	std::vector<std::unordered_map<std::string_view, size_t>> lambda_name_index_;
-	std::vector<std::vector<std::string_view>> frame_names_;
 	Expr* toplevel_lambda_ = nullptr;
 
 	std::vector<Expr*> all_lambdas_;
@@ -661,6 +661,13 @@ struct Compiler
 		std::vector<bool> is_initialized;
 		std::vector<bool> reassigned_after_init;
 		std::vector<Expr*> bound_init;
+
+		bool needs_shared_storage(size_t slot) const
+		{
+			// Parameters and ordinary let bindings have no explicit initialization write.
+			return get(reassigned_after_init, slot)
+					 || (get(captured_before_init, slot) && get(is_initialized, slot));
+		}
 	};
 	std::unordered_map<Expr*, LambdaBindings> lambda_bindings_;
 
@@ -674,7 +681,7 @@ struct Compiler
 	bool is_intrinsic_callee(Expr* call, Expr* current);
 	void collect_intrinsic_callees(Expr* expr, Expr* current);
 	std::optional<ResolvedBinding> lookup_name(std::string_view name);
-	void push_lambda_scope(Expr* lambda);
+	void push_lambda_scope(Expr* lambda, std::span<const std::string_view> names);
 	void pop_lambda_scope();
 	bool prim_binding_lowerable(Expr* ref, std::string_view prim);
 	struct PrimLowering
@@ -691,7 +698,6 @@ struct Compiler
 	void collect_binding_uses_in(Expr* expr);
 	uint32_t binding_use_count(Expr* owner, uint32_t breadth);
 	bool binding_used(Expr* owner, uint32_t breadth);
-	void resolve_bindings(Program& program);
 	void run_optimization_passes(Program& program);
 	void compute_binding_addresses(Program& program);
 	void compute_binding_addresses_in(Expr* expr);
@@ -2593,9 +2599,9 @@ Program& Compiler::ast()
 		toplevel_lambda_->lambda.is_variadic = false;
 		toplevel_lambda_->lambda.body = {};
 		toplevel_lambda_->lambda.lambda_name = {};
-		resolve_bindings(*ast_);
+		compute_binding_addresses(*ast_);
+		recompute_lambda_bindings(*ast_);
 		run_optimization_passes(*ast_);
-		collect_tail_calls(*ast_);
 		run_op_selection(*ast_);
 	}
 	return *ast_;
@@ -3289,11 +3295,11 @@ std::optional<ResolvedBinding> Compiler::lookup_name(std::string_view name)
 	return std::nullopt;
 }
 
-void Compiler::push_lambda_scope(Expr* lambda)
+void Compiler::push_lambda_scope(Expr* lambda, std::span<const std::string_view> names)
 {
 	lambdas_.push_back(lambda);
+	lambda->lambda.slot_count = static_cast<uint32_t>(names.size());
 	std::unordered_map<std::string_view, size_t> idx;
-	Slice<std::string_view>& names = lambda->lambda.names;
 	idx.reserve(names.size());
 	for (size_t b = 0; b < names.size(); ++b)
 	{
@@ -3314,36 +3320,27 @@ void Compiler::freeze_lambda(Expr* lambda)
 
 	lambda->lambda.upvalues = arena.copy_slice(lb.upvalues);
 
-	uint32_t name_count = lambda->lambda.names.size();
-	bool* captured_data = arena.alloc_array<bool>(name_count);
-	bool* captured_before_init_data = arena.alloc_array<bool>(name_count);
-	bool* reassigned_data = arena.alloc_array<bool>(name_count);
-	for (uint32_t i = 0; i < name_count; ++i)
+	uint32_t count = lambda->lambda.slot_count;
+	bool* boxed = arena.alloc_array<bool>(count);
+	bool* reassigned = arena.alloc_array<bool>(count);
+	for (uint32_t slot = 0; slot < count; ++slot)
 	{
-		captured_data[i] = get(lb.captured, i);
-		// The is_initialized gate keeps never-initialized bindings (parameters) out:
-		// their captures always copy the final value.
-		captured_before_init_data[i] = get(lb.captured_before_init, i) && get(lb.is_initialized, i);
-		reassigned_data[i] = get(lb.reassigned_after_init, i);
+		boxed[slot] = get(lb.captured, slot) && lb.needs_shared_storage(slot);
+		reassigned[slot] = get(lb.reassigned_after_init, slot);
 	}
-	lambda->lambda.captured_locals = {captured_data, name_count};
-	lambda->lambda.captured_before_init_locals = {captured_before_init_data, name_count};
-	lambda->lambda.reassigned_after_init_locals = {reassigned_data, name_count};
+	lambda->lambda.boxed_locals = {boxed, count};
+	lambda->lambda.reassigned_after_init_locals = {reassigned, count};
 }
 
 void Compiler::compute_binding_addresses(Program& program)
 {
 	bindings_.assign(next_expr_id_ + 1, ResolvedBinding{});
 
-	// `let` re-pushes during the walk; the seed stays defines-only.
-	toplevel_lambda_->lambda.names = arena.copy_slice(toplevel_names_.ordered);
-	push_lambda_scope(toplevel_lambda_);
-	frame_names_.push_back({toplevel_lambda_->lambda.names.begin(), toplevel_lambda_->lambda.names.end()});
+	push_lambda_scope(toplevel_lambda_, toplevel_names_.ordered);
 	for (Expr* form : program.forms)
 	{
 		compute_binding_addresses_in(form);
 	}
-	toplevel_lambda_->lambda.names = arena.copy_slice(frame_names_.back());
 	pop_lambda_scope();
 }
 
@@ -3352,19 +3349,13 @@ void Compiler::recompute_lambda_bindings(Program& program)
 	lambda_bindings_.clear();
 	all_lambdas_.clear();
 
-	push_lambda_scope(toplevel_lambda_);
+	lambdas_.push_back(toplevel_lambda_);
 	for (Expr* form : program.forms)
 	{
 		recompute_lambda_bindings_in(form);
 	}
-	pop_lambda_scope();
+	lambdas_.pop_back();
 	all_lambdas_.push_back(toplevel_lambda_);
-}
-
-void Compiler::resolve_bindings(Program& program)
-{
-	compute_binding_addresses(program);
-	recompute_lambda_bindings(program);
 }
 
 void Compiler::collect_binding_uses_in(Expr* expr)
@@ -3576,13 +3567,13 @@ void Compiler::run_optimization_passes(Program& program)
 	if (flags_.specialize_ops)
 	{
 		run_binarize(program);
-		recompute_lambda_bindings(program);
 	}
 
+	collect_tail_calls(program);
 	if (flags_.lift_lambdas)
 	{
 		run_lambda_lift(program);
-		resolve_bindings(program);
+		recompute_lambda_bindings(program);
 	}
 }
 
@@ -3591,13 +3582,12 @@ static uint32_t push_bound_names(
 	Slice<std::string_view>& names,
 	std::vector<std::pair<std::string_view, std::optional<size_t>>>& shadowed)
 {
-	std::vector<std::string_view>& frame = db.frame_names_.back();
+	uint32_t& next_slot = db.lambdas_.back()->lambda.slot_count;
 	std::unordered_map<std::string_view, size_t>& idx = db.lambda_name_index_.back();
-	uint32_t slot_base{static_cast<uint32_t>(frame.size())};
+	uint32_t slot_base = next_slot;
 	for (std::string_view name : names)
 	{
-		size_t breadth = frame.size();
-		frame.push_back(name);
+		size_t breadth = next_slot++;
 		auto it = idx.find(name);
 		shadowed.push_back({name,
 			it == idx.end() ? std::nullopt : std::optional<size_t>(it->second)});
@@ -3641,18 +3631,8 @@ void Compiler::compute_binding_addresses_in(Expr* expr)
 
 		case ExprKind::Lambda:
 		{
-			std::vector<std::string_view> names;
-			for (std::string_view param : expr->lambda.params)
-			{
-				names.push_back(param);
-			}
-			expr->lambda.names = arena.copy_slice(names);
-
-			push_lambda_scope(expr);
-			frame_names_.push_back(std::move(names));
+			push_lambda_scope(expr, {expr->lambda.params.data, expr->lambda.params.size()});
 			walk_children(*this, expr, [&](Expr* child) { compute_binding_addresses_in(child); });
-			expr->lambda.names = arena.copy_slice(frame_names_.back());
-			frame_names_.pop_back();
 			pop_lambda_scope();
 			break;
 		}
@@ -3725,12 +3705,12 @@ void Compiler::recompute_lambda_bindings_in(Expr* expr)
 			break;
 
 		case ExprKind::Lambda:
-			push_lambda_scope(expr);
+			lambdas_.push_back(expr);
 			walk_children(*this, expr, [&](Expr* child)
 			{
 				recompute_lambda_bindings_in(child);
 			});
-			pop_lambda_scope();
+			lambdas_.pop_back();
 			all_lambdas_.push_back(expr);
 			break;
 
@@ -3828,9 +3808,7 @@ namespace
 
 	bool needs_slot(Expr* owner, uint32_t breadth)
 	{
-		return owner->lambda.captured_locals[breadth]
-					 && (owner->lambda.reassigned_after_init_locals[breadth]
-							 || owner->lambda.captured_before_init_locals[breadth]);
+		return owner->lambda.boxed_locals[breadth];
 	}
 
 	std::optional<uint16_t> find_upvalue(Expr* current, Expr* owner, uint32_t breadth)
@@ -4147,7 +4125,7 @@ Compiler::PrimLowering Compiler::prim_call_lowering(Expr* call)
 		if (*arith == Opcode::mul
 		    && lhs->kind == ExprKind::VarRef
 		    && rhs->kind == ExprKind::VarRef
-		    && lhs->var_ref.name == rhs->var_ref.name)
+		    && binding(lhs) == binding(rhs))
 		{
 			return {PrimLowering::Kind::Unary, Opcode::sqr};
 		}
@@ -4335,9 +4313,7 @@ bool Compiler::is_or_self_ref(Expr* if_expr)
 	}
 	ResolvedBinding test_binding = bindings_[if_expr->if_.test->id];
 	ResolvedBinding cons_binding = bindings_[if_expr->if_.consequent->id];
-	return test_binding.lambda != nullptr
-			&& test_binding.lambda == cons_binding.lambda
-			&& test_binding.breadth == cons_binding.breadth;
+	return test_binding.lambda != nullptr && test_binding == cons_binding;
 }
 
 void Compiler::collect_branch_fusion_facts(Program& program)
@@ -4378,9 +4354,7 @@ void Compiler::collect_branch_fusion_facts(Program& program)
 			{
 				ResolvedBinding binding{.lambda = expr->let.owner, .breadth = expr->let.slot_base + last};
 				ResolvedBinding test_binding = bindings_[if_expr->if_.test->id];
-				if (test_binding.lambda == binding.lambda
-						&& test_binding.breadth == binding.breadth
-						&& !needs_slot(binding.lambda, binding.breadth))
+				if (test_binding == binding && !needs_slot(binding.lambda, binding.breadth))
 				{
 					uint32_t uses = binding_use_count(binding.lambda, binding.breadth);
 					bool single_control_use = (uses == 1)
@@ -4694,6 +4668,15 @@ namespace
 			return rb;
 		}
 
+		template <typename Declaration>
+		void translate_declaration(const Declaration& source, Declaration& dest, SourceLoc loc, CloneCtx& ctx)
+		{
+			ResolvedBinding base = translate({source.owner, source.slot_base}, ctx);
+			JETC_DIE_UNLESS(db, loc, base.lambda != source.owner, "anf-inline: declaration outside clone");
+			dest.owner = base.lambda;
+			dest.slot_base = static_cast<uint32_t>(base.breadth);
+		}
+
 		Slice<Expr*> clone_slice(Slice<Expr*> src, CloneCtx& ctx)
 		{
 			Expr** data = db.arena.alloc_array<Expr*>(src.size());
@@ -4747,9 +4730,8 @@ namespace
 					e->lambda.params = orig->lambda.params;
 					e->lambda.is_variadic = orig->lambda.is_variadic;
 					e->lambda.lambda_name = orig->lambda.lambda_name;
-					e->lambda.names = orig->lambda.names;
-					e->lambda.captured_locals = {};
-					e->lambda.captured_before_init_locals = {};
+					e->lambda.slot_count = orig->lambda.slot_count;
+					e->lambda.boxed_locals = {};
 					e->lambda.reassigned_after_init_locals = {};
 					e->lambda.upvalues = {};
 					ctx.lambda_stack.push_back({orig, e});
@@ -4774,27 +4756,7 @@ namespace
 					e->iter_next.alternate = orig->iter_next.alternate
 																	 ? clone(orig->iter_next.alternate, ctx)
 																	 : nullptr;
-					if (orig->iter_next.owner == ctx.callee)
-					{
-						e->iter_next.owner = ctx.host;
-						e->iter_next.slot_base = ctx.base + orig->iter_next.slot_base;
-					}
-					else
-					{
-						Expr* owner = nullptr;
-						for (auto it = ctx.lambda_stack.rbegin(); it != ctx.lambda_stack.rend(); ++it)
-						{
-							if (it->first == orig->iter_next.owner)
-							{
-								owner = it->second;
-								break;
-							}
-						}
-						JETC_DIE_UNLESS(db, orig->loc, owner,
-														"anf-inline: cloned iteration owned outside the clone");
-						e->iter_next.owner = owner;
-						e->iter_next.slot_base = orig->iter_next.slot_base;
-					}
+					translate_declaration(orig->iter_next, e->iter_next, orig->loc, ctx);
 					break;
 				case ExprKind::If:
 					e->if_.test = clone(orig->if_.test, ctx);
@@ -4804,27 +4766,7 @@ namespace
 				case ExprKind::Let:
 				{
 					e->let.names = orig->let.names;
-					if (orig->let.owner == ctx.callee)
-					{
-						e->let.owner = ctx.host;
-						e->let.slot_base = ctx.base + orig->let.slot_base;
-					}
-					else
-					{
-						Expr* owner = nullptr;
-						for (auto it = ctx.lambda_stack.rbegin(); it != ctx.lambda_stack.rend(); ++it)
-						{
-							if (it->first == orig->let.owner)
-							{
-								owner = it->second;
-								break;
-							}
-						}
-						JETC_DIE_UNLESS(db, orig->loc, owner,
-														"anf-inline: cloned let owned by a lambda outside the clone");
-						e->let.owner = owner;
-						e->let.slot_base = orig->let.slot_base;
-					}
+					translate_declaration(orig->let, e->let, orig->loc, ctx);
 					e->let.vals = clone_slice(orig->let.vals, ctx);
 					e->let.body = clone_slice(orig->let.body, ctx);
 					break;
@@ -4838,21 +4780,8 @@ namespace
 		Expr* splice(Expr* call, Expr* callee)
 		{
 			Expr* host = hosts.back();
-			uint32_t base = host->lambda.names.size();
-
-			// The callee's whole frame (params + let slots) is appended to
-			// the host frame, so {callee, i} translates to {host, base + i}.
-			uint32_t n_callee = callee->lambda.names.size();
-			std::string_view* names = db.arena.alloc_array<std::string_view>(base + n_callee);
-			for (uint32_t i = 0; i < base; ++i)
-			{
-				names[i] = host->lambda.names[i];
-			}
-			for (uint32_t i = 0; i < n_callee; ++i)
-			{
-				names[base + i] = callee->lambda.names[i];
-			}
-			host->lambda.names = {names, base + n_callee};
+			uint32_t base = host->lambda.slot_count;
+			host->lambda.slot_count += callee->lambda.slot_count;
 
 			CloneCtx ctx{callee, host, base, {}};
 			Expr* e = db.make_expr(call->loc, ExprKind::Let);
@@ -5098,365 +5027,172 @@ namespace
 
 	struct LambdaLift
 	{
-		Compiler& db;
-
-		static bool is_false_lit(Expr* e)
-		{
-			return e->kind == ExprKind::BooleanLit && !e->boolean_lit.value;
-		}
-
-		bool name_used_as_value(Expr* expr, std::string_view name)
-		{
-			switch (expr->kind)
-			{
-				case ExprKind::VarRef:
-					return expr->var_ref.name == name;
-				case ExprKind::Call:
-				{
-					if (bool proc_is_name = expr->call.proc->kind == ExprKind::VarRef
-																	&& expr->call.proc->var_ref.name == name;
-							!proc_is_name && name_used_as_value(expr->call.proc, name))
-					{
-						return true;
-					}
-					for (Expr* arg : expr->call.args)
-					{
-						if (name_used_as_value(arg, name))
-						{
-							return true;
-						}
-					}
-					return false;
-				}
-				case ExprKind::SetBang:
-					return expr->set_bang.name == name
-								 || name_used_as_value(expr->set_bang.value, name);
-				default:
-				{
-					bool found = false;
-					walk_children(db, expr, [&](Expr*& child)
-					{
-						found = found || name_used_as_value(child, name);
-					});
-					return found;
-				}
-			}
-		}
-
-		bool self_calls_all_tail(Expr* expr, std::string_view name, bool in_tail)
-		{
-			switch (expr->kind)
-			{
-				case ExprKind::Call:
-				{
-					if (bool is_self = expr->call.proc->kind == ExprKind::VarRef
-														 && expr->call.proc->var_ref.name == name;
-							is_self && !in_tail)
-					{
-						return false;
-					}
-					if (!self_calls_all_tail(expr->call.proc, name, false))
-					{
-						return false;
-					}
-					for (Expr* arg : expr->call.args)
-					{
-						if (!self_calls_all_tail(arg, name, false))
-						{
-							return false;
-						}
-					}
-					return true;
-				}
-				case ExprKind::If:
-					return self_calls_all_tail(expr->if_.test, name, false)
-								 && self_calls_all_tail(expr->if_.consequent, name, in_tail)
-								 && (!expr->if_.alternate
-										 || self_calls_all_tail(expr->if_.alternate, name, in_tail));
-				case ExprKind::IterNext:
-					return self_calls_all_tail(expr->iter_next.cursor, name, false)
-								 && self_calls_all_tail(expr->iter_next.consequent, name, in_tail)
-								 && (!expr->iter_next.alternate
-										 || self_calls_all_tail(expr->iter_next.alternate, name, in_tail));
-				case ExprKind::Let:
-				{
-					for (Expr* val : expr->let.vals)
-					{
-						if (!self_calls_all_tail(val, name, false))
-						{
-							return false;
-						}
-					}
-					for (uint32_t i = 0; i < expr->let.body.size(); ++i)
-					{
-						if (bool last = (i == expr->let.body.size() - 1);
-								!self_calls_all_tail(expr->let.body[i], name, last && in_tail))
-						{
-							return false;
-						}
-					}
-					return true;
-				}
-				case ExprKind::Lambda:
-					for (uint32_t i = 0; i < expr->lambda.body.size(); ++i)
-					{
-						if (bool last = (i == expr->lambda.body.size() - 1);
-								!self_calls_all_tail(expr->lambda.body[i], name, last))
-						{
-							return false;
-						}
-					}
-					return true;
-				default:
-				{
-					bool ok = true;
-					walk_children(db, expr, [&](Expr*& child)
-					{
-						ok = ok && self_calls_all_tail(child, name, false);
-					});
-					return ok;
-				}
-			}
-		}
-
 		struct Capture
 		{
-			std::string_view name;
 			ResolvedBinding binding;
+			std::string_view name;
 		};
+		using Parameters = std::unordered_map<uint64_t, uint32_t>;
 
-		void collect_captures_in(Expr* expr, Expr* lambda, std::string_view self_name,
-														 std::vector<Capture>& out, std::unordered_set<uint64_t>& seen)
-		{
-			switch (expr->kind)
-			{
-				case ExprKind::VarRef:
-				{
-					if (expr->var_ref.name == self_name)
-					{
-						return;
-					}
-					ResolvedBinding b = db.binding(expr);
-					if (b.lambda == lambda)
-					{
-						return;
-					}
-					if (uint64_t key = (static_cast<uint64_t>(b.lambda->id) << 32) | b.breadth;
-							seen.insert(key).second)
-					{
-						out.push_back({expr->var_ref.name, b});
-					}
-					return;
-				}
-				case ExprKind::Call:
-				{
-					// A proc ref that op selection will lower to an intrinsic never
-					// becomes an upvalue; parameterizing it would block the lowering.
-					if (db.prim_call_lowering(expr).kind == Compiler::PrimLowering::Kind::None)
-					{
-						collect_captures_in(expr->call.proc, lambda, self_name, out, seen);
-					}
-					for (Expr* arg : expr->call.args)
-					{
-						collect_captures_in(arg, lambda, self_name, out, seen);
-					}
-					return;
-				}
-				case ExprKind::Lambda:
-					// Do not descend into nested lambdas: their captures reach the
-					// binding through the closure chain and stay captures.
-					return;
-				default:
-				{
-					auto&& collect_child = [&](Expr* child)
-					{
-						collect_captures_in(child, lambda, self_name, out, seen);
-					};
-					walk_children(db, expr, collect_child);
-					return;
-				}
-			}
-		}
+		Compiler& db;
+		ResolvedBinding self;
+		Expr* lambda;
+		std::vector<Expr*> calls{};
+		std::vector<Capture> captures{};
+		Parameters parameters{};
 
-		std::vector<Capture> collect_captures(Expr* lambda, std::string_view self_name)
+		template <typename Visit>
+		void walk_values(Expr* expr, Visit&& visit)
 		{
-			std::vector<Capture> captures;
-			std::unordered_set<uint64_t> seen;
-			for (Expr* form : lambda->lambda.body)
-			{
-				collect_captures_in(form, lambda, self_name, captures, seen);
-			}
-			return captures;
-		}
-
-		Expr* make_resolved_ref(SourceLoc loc, const Capture& cap)
-		{
-			// Record the binding immediately so lifts of enclosing lets can resolve
-			// this ref before resolve_bindings reruns.
-			Expr* e = db.make_expr(loc, ExprKind::VarRef);
-			e->var_ref.name = cap.name;
-			set(db.bindings_, e->id, cap.binding);
-			return e;
-		}
-
-		void prepend_capture_args(Expr* expr, std::string_view name, const std::vector<Capture>& captures)
-		{
+			// A primitive may also be passed as a value. Keep its intrinsic calls direct.
 			if (expr->kind == ExprKind::Call
-					&& expr->call.proc->kind == ExprKind::VarRef
-					&& expr->call.proc->var_ref.name == name)
+					&& db.prim_call_lowering(expr).kind != Compiler::PrimLowering::Kind::None)
 			{
-				uint32_t arg_count = static_cast<uint32_t>(expr->call.args.size());
-				Expr** new_args = db.arena.alloc_array<Expr*>(arg_count + captures.size());
-				for (uint32_t i = 0; i < captures.size(); ++i)
-				{
-					new_args[i] = make_resolved_ref(expr->loc, captures[i]);
-				}
-				for (uint32_t i = 0; i < arg_count; ++i)
-				{
-					new_args[captures.size() + i] = expr->call.args[i];
-				}
-				expr->call.args = {new_args, static_cast<uint32_t>(arg_count + captures.size())};
 				for (Expr* arg : expr->call.args)
 				{
-					prepend_capture_args(arg, name, captures);
+					visit(arg);
 				}
 				return;
 			}
-			walk_children(db, expr, [&](Expr*& child)
-			{
-				prepend_capture_args(child, name, captures);
-			});
+			walk_children(db, expr, visit);
 		}
 
-		Expr* try_lift(Expr* let_expr)
+		bool analyze(Expr* expr, uint32_t depth, Expr* call = nullptr)
 		{
-			if (let_expr->kind != ExprKind::Let || let_expr->let.names.size() != 1)
+			// Depth zero is outside the initializer. Descendants can call self,
+			// but only direct reads in the initializer select new parameters.
+			if (expr == lambda || (depth && expr->kind == ExprKind::Lambda))
 			{
-				return let_expr;
+				++depth;
 			}
-
-			std::string_view name = let_expr->let.names[0];
-			if (Expr* init_val = let_expr->let.vals[0]; !is_false_lit(init_val))
+			if (expr->kind == ExprKind::VarRef)
 			{
-				return let_expr;
-			}
-
-			Expr* lambda = nullptr;
-			size_t setbang_idx = 0;
-			for (size_t i = 0; i < let_expr->let.body.size(); ++i)
-			{
-				if (Expr* form = let_expr->let.body[i]; form->kind == ExprKind::SetBang
-						&& form->set_bang.name == name
-						&& form->set_bang.is_init
-						&& form->set_bang.value->kind == ExprKind::Lambda)
+				ResolvedBinding source = db.binding(expr);
+				if (source == self)
 				{
-					if (lambda)
+					if (!call || call->call.args.size() != lambda->lambda.params.size() || (depth && !db.is_tail(call)))
 					{
-						return let_expr;
+						return false;
 					}
-					lambda = form->set_bang.value;
-					setbang_idx = i;
+					calls.push_back(call);
 				}
-			}
-			if (!lambda)
-			{
-				return let_expr;
-			}
-
-			for (Expr* form : let_expr->let.body)
-			{
-				if (form->kind == ExprKind::SetBang
-						&& form->set_bang.name == name
-						&& !form->set_bang.is_init)
+				else if (depth == 1 && source.lambda != lambda
+								 && !db.lambda_bindings_[source.lambda].needs_shared_storage(source.breadth)
+								 && parameters.try_emplace(binding_key(source), captures.size()).second)
 				{
-					return let_expr;
+					captures.push_back({source, expr->var_ref.name});
 				}
+				return true;
 			}
 
-			if (lambda->lambda.is_variadic)
+			bool eligible = true;
+			walk_values(expr, [&](Expr* child)
 			{
-				return let_expr;
-			}
-
-			for (size_t i = setbang_idx + 1; i < let_expr->let.body.size(); ++i)
-			{
-				if (name_used_as_value(let_expr->let.body[i], name))
-				{
-					return let_expr;
-				}
-			}
-
-			for (Expr* form : lambda->lambda.body)
-			{
-				if (name_used_as_value(form, name))
-				{
-					return let_expr;
-				}
-			}
-
-			std::vector<Capture> captures = collect_captures(lambda, name);
-			std::erase_if(captures, [&](const Capture& capture)
-			{
-				Compiler::LambdaBindings& owner = db.lambda_bindings_[capture.binding.lambda];
-				return get(owner.reassigned_after_init, capture.binding.breadth);
+				bool callee = expr->kind == ExprKind::Call && child == expr->call.proc;
+				eligible = eligible && analyze(child, depth, callee ? expr : nullptr);
 			});
-			if (captures.empty())
-			{
-				return let_expr;
-			}
-
-			if (!self_calls_all_tail(lambda, name, false))
-			{
-				return let_expr;
-			}
-
-			uint32_t n_captures = static_cast<uint32_t>(captures.size());
-			uint32_t n_params = static_cast<uint32_t>(lambda->lambda.params.size());
-			std::string_view* new_params = db.arena.alloc_array<std::string_view>(n_captures + n_params);
-			for (uint32_t i = 0; i < n_captures; ++i)
-			{
-				new_params[i] = captures[i].name;
-			}
-			for (uint32_t i = 0; i < n_params; ++i)
-			{
-				new_params[n_captures + i] = lambda->lambda.params[i];
-			}
-			lambda->lambda.params = {new_params, n_captures + n_params};
-
-			for (size_t i = setbang_idx + 1; i < let_expr->let.body.size(); ++i)
-			{
-				prepend_capture_args(let_expr->let.body[i], name, captures);
-			}
-			for (Expr* form : lambda->lambda.body)
-			{
-				prepend_capture_args(form, name, captures);
-			}
-
-			return let_expr;
+			return eligible;
 		}
 
-		Expr* walk(Expr* expr)
+		void translate(Expr* expr, uint32_t count)
 		{
-			walk_children(db, expr, [&](Expr*& child)
+			if (expr->kind == ExprKind::VarRef || expr->kind == ExprKind::SetBang)
 			{
-				child = walk(child);
-			});
-			if (expr->kind == ExprKind::Let)
-			{
-				return try_lift(expr);
+				ResolvedBinding& source = db.bindings_[expr->id];
+				if (source.lambda == lambda)
+				{
+					source.breadth += count;
+				}
+				else if (Parameters::const_iterator found = parameters.find(binding_key(source));
+								 found != parameters.end())
+				{
+					source = {lambda, found->second};
+				}
 			}
-			return expr;
+			else if (expr->kind == ExprKind::Let && expr->let.owner == lambda)
+			{
+				expr->let.slot_base += count;
+			}
+			else if (expr->kind == ExprKind::IterNext && expr->iter_next.owner == lambda)
+			{
+				expr->iter_next.slot_base += count;
+			}
+
+			walk_values(expr, [&](Expr* child) { translate(child, count); });
+		}
+
+		void rewrite()
+		{
+			uint32_t count = static_cast<uint32_t>(captures.size());
+			Slice<std::string_view>& params = lambda->lambda.params;
+			std::string_view* names = db.arena.alloc_array<std::string_view>(count + params.size());
+			for (uint32_t index = 0; index < count; ++index)
+			{
+				names[index] = captures[index].name;
+			}
+			std::copy(params.begin(), params.end(), names + count);
+			params = {names, count + params.size()};
+			lambda->lambda.slot_count += count;
+
+			// Start every call in the original coordinates. The body translation
+			// below also maps recursive arguments to the new parameter prefix.
+			for (Expr* call : calls)
+			{
+				Slice<Expr*>& args = call->call.args;
+				Expr** values = db.arena.alloc_array<Expr*>(count + args.size());
+				for (uint32_t index = 0; index < count; ++index)
+				{
+					Expr* ref = db.make_expr(call->loc, ExprKind::VarRef);
+					ref->var_ref.name = captures[index].name;
+					set(db.bindings_, ref->id, captures[index].binding);
+					values[index] = ref;
+				}
+				std::copy(args.begin(), args.end(), values + count);
+				args = {values, count + args.size()};
+			}
+
+			translate(lambda, count);
 		}
 	};
+
+	void lift_lambdas(Compiler& db, Expr* expr)
+	{
+		walk_children(db, expr, [&](Expr* child) { lift_lambdas(db, child); });
+		if (expr->kind != ExprKind::Let || expr->let.names.size() != 1)
+		{
+			return;
+		}
+
+		ResolvedBinding self{expr->let.owner, expr->let.slot_base};
+		Compiler::LambdaBindings& owner = db.lambda_bindings_[self.lambda];
+		Expr* lambda = get(owner.bound_init, self.breadth);
+		if (!lambda || lambda->kind != ExprKind::Lambda || lambda->lambda.is_variadic
+				|| get(owner.reassigned_after_init, self.breadth))
+		{
+			return;
+		}
+
+		LambdaLift lift{db, self, lambda};
+		for (Expr* form : expr->let.body)
+		{
+			if (!lift.analyze(form, 0))
+			{
+				return;
+			}
+		}
+		if (!lift.captures.empty() && !lift.calls.empty())
+		{
+			lift.rewrite();
+		}
+	}
 
 }
 
 void Compiler::run_lambda_lift(Program& program)
 {
-	LambdaLift pass{.db = *this};
 	for (Expr* form : program.forms)
 	{
-		pass.walk(form);
+		lift_lambdas(*this, form);
 	}
 }
 
@@ -6203,7 +5939,7 @@ namespace
 			}
 			Compiler::OpSelection sel = selection(e, "var access");
 			ResolvedBinding rb = db.binding(e);
-			return sel.op == Opcode::mov && rb.lambda == owner && rb.breadth == breadth;
+			return sel.op == Opcode::mov && rb == ResolvedBinding{owner, breadth};
 		}
 
 		std::optional<uint16_t> window_slot(Expr* e, Expr* owner, size_t breadth,

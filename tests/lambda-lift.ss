@@ -160,3 +160,62 @@
            (value 7))
     (run 3)))
 ($check (= 27 (initialize 2)))
+
+($check (equal? "outer"
+  (let ((value "outer"))
+    (let loop ((again #t))
+      (if again (let ((value "inner")) (loop #f)) value)))))
+
+($check (equal? "inner"
+  (let ((value "outer"))
+    (letrec ((go (lambda () value)))
+      (let ((go (lambda () "inner"))) (go))))))
+
+;; Both procedures are called, but only one needs a capture argument.
+($check (equal? '("outer" "inner")
+  (let ((value "outer"))
+    (letrec ((go (lambda () value)))
+      (list (go) (let ((go (lambda () "inner"))) (go)))))))
+
+;; The call site precedes the definition, but the call runs after it.
+($check (equal? "outer"
+  (let ((value "outer"))
+    (let ((saved #f))
+      (set! saved (lambda () (f)))
+      (define (f) value)
+      (saved)))))
+
+($check (= 7
+  (letrec ((reader (let loop ()
+                     (if value (lambda () value) (lambda () value))))
+           (value 7))
+    (reader))))
+
+(define (late-reader offset)
+  (letrec ((reader (let loop ((again #t))
+                     (if (and again (not value))
+                         (loop #f)
+                         (let ((base offset)) (lambda () (+ value base))))))
+           (value 7))
+    (reader)))
+($check (= 12 (late-reader 5)))
+
+;; Moving a parameter must also move assignments and descendant references.
+(define (moving-reader step)
+  (let loop ((index 0))
+    (set! index (+ index step))
+    (if (< index 10) (loop index) (lambda () index))))
+($check (= 12 ((moving-reader 4))))
+
+(define (iteration-reader offset cursor)
+  (let loop ((index 0))
+    (%if/next! ((item) cursor)
+      (let ((next (+ index offset)))
+        (if item (lambda () (+ item next index)) (loop next)))
+      #f)))
+($check (= 17 ((iteration-reader 5 (%iter (vector #f 2))))))
+
+($check (equal? '(1 2 3)
+  (let ((first 1))
+    (letrec ((collect (lambda rest (cons first rest))))
+      (collect 2 3)))))
