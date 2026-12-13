@@ -49,8 +49,8 @@
   ($check (= 0 (ref (ref points 72) 'lanes))))
 
 ;; A hidden endpoint supplies the next slope, not another visible row.
-(let ((ridge (RoadProfile (vector (SurfacePoint -3 260 223) (SurfacePoint 1 251 219)
-                                  (SurfacePoint 9 250 221) (SurfacePoint 1 242 217))
+(let ((ridge (RoadProfile (vector (SurfacePoint -3 260 223 -3.0) (SurfacePoint 1 251 219 1.0)
+                                  (SurfacePoint 9 250 221 9.0) (SurfacePoint 1 242 217 1.0))
                           2 4 5 0)))
   (scan-road! rows ridge)
   ($check (= 65533 (ref offsets 223)))
@@ -60,8 +60,8 @@
   ($check (= 244 (ref selectors 218)))
   ($check (= 0 (ref selectors 216))))
 
-(let ((left (RoadProfile (vector (SurfacePoint 0 0 0) (SurfacePoint -3 12 100)) 10 2 5 0))
-      (right (RoadProfile (vector (SurfacePoint 0 11 99)) 11 1 5 0)))
+(let ((left (RoadProfile (vector (SurfacePoint 0 0 0 0.0) (SurfacePoint -3 12 100 -3.0)) 10 2 5 0))
+      (right (RoadProfile (vector (SurfacePoint 0 11 99 0.0)) 11 1 5 0)))
   (blend-road-profiles! profile left right)
   ($check (= 11 (ref profile 'first)))
   ($check (= 1 (ref profile 'count)))

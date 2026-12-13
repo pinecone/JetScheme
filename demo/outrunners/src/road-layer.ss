@@ -2,7 +2,7 @@
 
 (define RoadArt (struct 'RoadArt '(program tiles pages)))
 (define SideTransition (struct 'SideTransition '(side table requested? alternate? step source target)))
-(define RoadLayer (struct 'RoadLayer '(art lanes left-trans right-trans layout memory pages pixels viewport)))
+(define RoadLayer (struct 'RoadLayer '(art lanes left-trans right-trans layout memory pages pixels viewport frac)))
 
 (define (read-road-art roms)
   (RoadArt (ref roms 'program) (ref roms 'tiles) (read-tile-pages (ref roms 'data) 38264)))
@@ -27,7 +27,8 @@
          (left (make-side-transition program memory 0)) (right (make-side-transition program memory 1)))
     (RoadLayer art (ref program (+ 248960 section)) left right
                (bytevector-copy program 95160 95220) memory #f
-               (make-vector (* (ref viewport 'width) raster-height) #f) viewport)))
+               (make-vector (* (ref viewport 'width) raster-height) #f) viewport
+               (make-vector raster-height 0.0))))
 
 ;; 0x174d7 repeats the same ten scratch selectors for all lane counts.
 ;; The settled tables contain thirty selectors. Never change the other side.
@@ -105,11 +106,30 @@
   (let* ((art (ref layer 'art)) (program (ref art 'program))
          (tiles (ref art 'tiles)) (pixels (ref layer 'pixels))
          (scroll (ref rows 'scroll)) (select (ref rows 'select))
+         (frac (ref layer 'frac))
          (viewport (ref layer 'viewport)) (width (ref viewport 'width))
          (origin (- (rom-u16 program 93874) (ref viewport 'inset)))
          (control (rom-u16 program 68936)))
     (let lines ((y 0))
       (when (< y raster-height)
+        (setf! frac y 0.0)
         (draw-tile-span! tiles 0 pages pixels width y (+ origin (ref scroll y)) (ref select y) control)
+        (lines (+ y 1))))
+    pixels))
+
+(define (draw-road-layer-subpixel! layer rows pages)
+  (let* ((art (ref layer 'art)) (program (ref art 'program))
+         (tiles (ref art 'tiles)) (pixels (ref layer 'pixels))
+         (fscroll (ref rows 'fscroll)) (select (ref rows 'select))
+         (frac (ref layer 'frac))
+         (viewport (ref layer 'viewport)) (width (ref viewport 'width))
+         (origin (- (rom-u16 program 93874) (ref viewport 'inset)))
+         (control (rom-u16 program 68936)))
+    (let lines ((y 0))
+      (when (< y raster-height)
+        (let* ((fs (ref fscroll y))
+               (is (floor fs)))
+          (setf! frac y (- fs is))
+          (draw-tile-span! tiles 0 pages pixels width y (+ origin is) (ref select y) control))
         (lines (+ y 1))))
     pixels))
