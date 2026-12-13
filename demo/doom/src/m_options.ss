@@ -1,0 +1,85 @@
+(define options-menu
+  (vector main-menu 60 37 0 '#(e m c r s #f f s)
+          '#("M_ENDGAM" "M_MESSG" crosshair run "M_SCRNSZ" #f mouse "M_SVOL")
+          '((108 15 "M_OPTTTL"))))
+(define mouse-menu
+  (vector options-menu 60 70 0 '#(f m #f) '#(move "M_MSENS" #f) '((74 45 mouse))))
+(define sound-menu
+  (vector options-menu 80 64 0 '#(s #f m #f) '#("M_SFXVOL" #f "M_MUSVOL" #f) '((60 38 "M_SVOL"))))
+
+;; PureDOOM builds labels missing from the IWAD from slices of other patches.
+;; Each slice specifies patch, first column, width and destination offset.
+(define option-labels
+  '((mouse ("M_MSENS" 0 74 0) ("M_OPTION" 0 92 83))
+    (move ("M_MSENS" 0 74 0) ("M_MSENS" 0 31 83) ("M_MSENS" 160 14 114)
+          ("M_MSENS" 60 14 128) ("M_DETAIL" 169 5 142))
+    (crosshair ("M_SKILL" 0 16 0) ("M_DETAIL" 14 15 16) ("M_SKILL" 46 30 31)
+               ("M_SKILL" 62 14 61) ("M_SKILL" 16 15 75) ("M_DETAIL" 140 19 90)
+               ("M_DETAIL" 14 15 109) ("M_DETAIL" 169 5 124))
+    (run ("M_SGTTL" 90 17 0) ("M_GDLOW" 0 10 17) ("M_GDLOW" 26 16 27)
+         ("M_DISP" 57 30 43) ("M_RDTHIS" 99 14 73) ("M_RDTHIS" 0 16 94)
+         ("M_SFXVOL" 90 15 110) ("M_OPTION" 62 15 125) ("M_DETAIL" 169 5 140))))
+
+(define (menu-patch! x y name)
+  (define (slice! source start width offset)
+    (let ((patch (status-patch source)))
+      (blit-columns! menu-screen #f screen-width screen-height
+                     (- (+ x offset) start (i16 patch 4)) (- y (i16 patch 6)) patch start (+ start width))))
+  (cond ((string? name) (draw-patch! menu-screen x y (status-patch name)))
+        (name (for-each (lambda (slice) (apply slice! slice)) (cdr (assoc name option-labels))))))
+
+(define crosshair? #f)
+(define (draw-options!)
+  (define (toggle! x y enabled?) (menu-patch! x y (if enabled? "M_MSGON" "M_MSGOFF")))
+  (define (slider! x y width value)
+    (menu-patch! x y "M_THERML")
+    (let draw ((index 1))
+      (when (<= index width)
+        (menu-patch! (+ x (* index 8)) y "M_THERMM")
+        (draw (+ index 1))))
+    (menu-patch! (+ x 8 (* width 8)) y "M_THERMR")
+    (menu-patch! (+ x 8 (* value 8)) y "M_THERMO"))
+  (cond ((eq? menu options-menu)
+         (toggle! 180 53 show-messages?) (toggle! 191 69 crosshair?) (toggle! 207 85 always-run?)
+         (slider! 60 117 9 (- screen-blocks 3)))
+        ((eq? menu sound-menu) (slider! 80 80 16 sfx-volume) (slider! 80 112 16 music-volume))
+        ((eq? menu mouse-menu) (toggle! 209 70 mouse-move?) (slider! 60 102 10 mouse-sensitivity))))
+
+(define (toggle-messages!)
+  (set! show-messages? (not show-messages?))
+  (option-message! (if show-messages? "Messages ON" "Messages OFF")))
+(define (toggle-crosshair!)
+  (set! crosshair? (not crosshair?))
+  (option-message! (if crosshair? "Crosshair ON" "Crosshair OFF")))
+(define (end-game-prompt! attract?)
+  (if attract? (sound! "DSOOF")
+      (begin
+        (unless menu (open-menu! main-menu))
+        (set! prompt '(end "are you sure you want to end the game?" "" "press y or n.")))))
+
+(define (choose-option! attract?)
+  (cond ((eq? menu mouse-menu) (set! mouse-move? (not mouse-move?)))
+        ((= menu-row 0) (end-game-prompt! attract?))
+        ((= menu-row 1) (toggle-messages!))
+        ((= menu-row 2) (toggle-crosshair!))
+        ((= menu-row 3)
+         (set! always-run? (not always-run?))
+         (option-message! (if always-run? "Always run ON" "Always run OFF")))
+        ((= menu-row 6) (open-menu! mouse-menu))
+        ((= menu-row 7) (open-menu! sound-menu))))
+
+(define (slider-row?)
+  (or (eq? menu sound-menu) (and (eq? menu mouse-menu) (= menu-row 1))
+      (and (eq? menu options-menu) (= menu-row 4))))
+
+(define (resize-view! delta)
+  (set-view-size! (+ screen-blocks delta))
+  (sound! "DSSTNMOV"))
+
+(define (adjust-option! delta)
+  (define (change value limit) (min limit (max 0 (+ value delta))))
+  (unless (eq? menu options-menu) (sound! "DSSTNMOV"))
+  (cond ((eq? menu mouse-menu) (set! mouse-sensitivity (change mouse-sensitivity 9)))
+        ((eq? menu options-menu) (resize-view! delta))
+        ((= menu-row 0) (set! sfx-volume (change sfx-volume 15)))
+        (else (set! music-volume (change music-volume 15)))))

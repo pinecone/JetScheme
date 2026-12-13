@@ -37,6 +37,17 @@ Steve Folta. The complete MIT license is in the header.
 
 SHA-256: `70d55963c98f60ebb81518eaa1f25d46888d5180eb5f5289fd6b74ffc177d197`.
 
+## TimGM6mb
+
+`demo/doom/TimGM6mb/TimGM6mb.sf2` is Tim Brechbill's General MIDI sound bank,
+redistributed unmodified from [TimGM6mb](https://github.com/arbruijn/TimGM6mb/tree/7a5b35d47baf5bae91ab55520b6838ff5bd16d6e).
+
+Copyright 2004 Tim Brechbill. The bank is licensed under GPL-2.0-only,
+separately from the synthesizer. The complete notice and license are in
+`demo/doom/TimGM6mb/COPYING.txt`.
+
+SHA-256: `c5378b62028c920cb11e4803327983fee2f2cdff5dc89c708e39da417e51c854`.
+
 ## DeltaBlue
 
 `bench/deltablue.ss`, `bench/deltablue.lua`, and

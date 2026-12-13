@@ -1,0 +1,12 @@
+(include "d_main.ss")
+(include "check.ss")
+(include "../tests/parity.ss")
+
+(let ((option (and (= (vector-length argv) 2) (ref argv 1)))
+      (directory (string-append (ref argv 0) "/tests/")))
+  (cond ((= (vector-length argv) 1) (load-defaults! defaults-path) (run-game))
+        ((equal? option "--check") (check-shareware))
+        ((equal? option "--check-parity") (check-parity directory 'sample))
+        ((equal? option "--check-frames") (check-parity directory 'strict))
+        ((equal? option "--check-safe-frames") (check-parity directory 'bounds))
+        (else (error "Usage: demo/doom/run [--check | --check-parity | --check-frames | --check-safe-frames]"))))
