@@ -11,7 +11,7 @@
   (let ((voices (make-vector count #f)))
     (let loop ((index 0))
       (when (< index count)
-        (setf! voices index (make-multipcm-voice (ref samples 0) 0 65536 0 0 #f #f))
+        (setf! voices index (make-multipcm-voice (ref samples 0) 0.0 1.0 0 0 #f #f))
         (loop (+ index 1))))
     (MusicSequencer #f 0 (make-sound-stream) 2 (make-vector 16 #f) voices (make-vector count -1)
                     (make-vector count 0) (make-vector count 0) (make-vector count 0) 0 127 #f 0 0)))
@@ -144,7 +144,7 @@
              (pitch (ref (ref seq 'pitches) index))
              (gain (note-gain seq settings (ref (ref seq 'velocities) index))))
         (setf! (ref seq 'lfo-phases) index (- next (floor next)))
-        (setf! voice 'step (if (zero? cents) pitch (round (* pitch (expt 2 (/ cents 1200))))))
+        (setf! voice 'step (if (zero? cents) pitch (* pitch (expt 2 (/ cents 1200)))))
         (setf! voice 'gain-left gain)
         (setf! voice 'gain-right gain)))))
 
