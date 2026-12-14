@@ -396,7 +396,7 @@
         (set! companion (cons middle companion))))
     (define (step! object)
       (let* ((kind (ref object 'kind)) (flashing? (eq? kind 'flashing))
-             (relative (bitwise-and (- (+ (ref scroll 'x) 160) (ref object 'anchor)) 1023))
+             (relative (bitwise-and (- (+ (floor (ref scroll 'x)) 160) (ref object 'anchor)) 1023))
              (x (if flashing? (- 672 relative) (- 800 relative (quotient relative 4))))
              (visible? (<= (abs (- x 160)) (+ 160 (ref object 'radius))))
              (offset (ref object 'offset)))

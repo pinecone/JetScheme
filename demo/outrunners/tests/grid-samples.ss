@@ -123,8 +123,8 @@
       ($check (not (ref buckets 394))))))
 
 (let ((mid (grid-mid-scroll (BackgroundScroll 1023 2) (BackgroundScroll 2 511))))
-  ($check (= 0 (ref mid 'x)))
-  ($check (= 0 (ref mid 'y))))
+  ($check (= 0.5 (ref mid 'x)))
+  ($check (= 0.5 (ref mid 'y))))
 
 ;; VBLANK A publishes companion and flips flag; VBLANK B publishes the
 ;; just-written primary without flipping flag (matches 0xf774 output 0).

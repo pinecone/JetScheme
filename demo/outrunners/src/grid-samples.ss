@@ -215,10 +215,13 @@
 ;; With zero fractional halves, the signed difference wraps at 10/9 bits.
 (define (grid-mid-scroll previous current)
   (define (mid field period)
-    (let* ((base (ref current field)) (half (quotient period 2))
-           (delta (- (modulo (+ (- (ref previous field) base) half) period) half)))
-      (modulo (+ base (floor (/ delta 2))) period)))
-  (BackgroundScroll (mid 'x 1024) (mid 'y 512)))
+    (let* ((base (ref current field)) (half (* 0.5 period))
+           (raw (+ (- (ref previous field) base) half))
+           (wrapped (- raw (* period (floor (/ raw period)))))
+           (delta (- wrapped half))
+           (res (+ base (* 0.5 delta))))
+      (- res (* period (floor (/ res period))))))
+  (BackgroundScroll (mid 'x 1024.0) (mid 'y 512.0)))
 
 ;; 0x3f595 / 0xf602 / 0xf774 for output 0: two double-buffered
 ;; (primary, companion) pairs (0x404000/0x407000 and 0x40a000/0x40d000).

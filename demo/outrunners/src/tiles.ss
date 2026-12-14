@@ -275,6 +275,31 @@
 
 ;; Render one panorama scanline directly into RGBA + tile-prio, using
 ;; 64-byte bytevector-copy! for every opaque tile row on uncovered rows.
+(define (sample-background-pixel-rgb! cache tiles bank pages pal-r pal-g pal-b
+                                      sx source-y control br bg bb out offset)
+  (let* ((sx (bitwise-and sx 1023))
+         (pair (if (zero? (bitwise-and source-y 256)) 0 2))
+         (page (ref pages (+ pair (if (< sx 512) 0 1))))
+         (names (* 64 (arithmetic-shift (bitwise-and source-y 255) -4)))
+         (name (rom-u16 page (+ names (* 2 (arithmetic-shift (bitwise-and sx 511) -4)))))
+         (low-id (bitwise-and name 8191))
+         (decoded (decoded-tile! cache tiles (+ (* bank 8192) low-id))))
+    (if (ref decoded 'empty?)
+        (begin (setf! out offset br) (setf! out (+ offset 1) bg) (setf! out (+ offset 2) bb))
+        (let* ((row (bitwise-and source-y 15))
+               (tile-row (if (zero? (bitwise-and name 32768)) row (- 15 row)))
+               (col (bitwise-and sx 15))
+               (tile-col (if (zero? (bitwise-and name 16384)) col (- 15 col)))
+               (pen (ref (ref decoded 'pens) (+ (* tile-row 16) tile-col))))
+          (if (zero? pen)
+              (begin (setf! out offset br) (setf! out (+ offset 1) bg) (setf! out (+ offset 2) bb))
+              (let* ((base (* 64 (bitwise-and control 240)))
+                     (shift (- (bitwise-and (arithmetic-shift control -8) 3)))
+                     (idx (+ base (bitwise-and (arithmetic-shift low-id shift) 65520) pen)))
+                (setf! out offset (ref pal-r idx))
+                (setf! out (+ offset 1) (ref pal-g idx))
+                (setf! out (+ offset 2) (ref pal-b idx))))))))
+
 (define (draw-background-row-direct! cache rgba-cache tiles bank pages pixels tile-prio
                                      pal-r pal-g pal-b pal-block-gen width y start source-y control
                                      sky-prio br bg bb only-uncovered?)
