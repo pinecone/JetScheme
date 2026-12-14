@@ -4,6 +4,7 @@
 (include "../src/surface.ss")
 (include "../src/video.ss")
 (set! horizon-haze? #f)
+(set! road-sheen? #f)
 (set! color-grade? #f)
 
 (define (check-rgb555-table shadow?)
