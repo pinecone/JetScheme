@@ -315,3 +315,40 @@
     ($check (= 5.0 (+ (truncate (ref v (id 0))) m)))))
 
 (test-float-start-i0)
+
+;; ---------------------------------------------------------------------------
+;; 8. bn0: GP producer (i0) -> conditional branch
+;; ---------------------------------------------------------------------------
+
+(define g-flag #t)
+
+(define (test-bn0)
+  (let ((v   (vector #t #f 0 '() "nonempty"))
+        (box (PairBox #t #f)))
+    ;; ldk -> bn0 (truthy: #t, 0, '(), "nonempty"; falsy: #f)
+    ($check (eq? 'yes (if (ref v (id 0)) 'yes 'no)))
+    ($check (eq? 'no  (if (ref v (id 1)) 'yes 'no)))
+    ($check (eq? 'yes (if (ref v (id 2)) 'yes 'no)))
+    ($check (eq? 'yes (if (ref v (id 3)) 'yes 'no)))
+    ($check (eq? 'yes (if (ref v (id 4)) 'yes 'no)))
+
+    ;; ldki -> bn0
+    ($check (eq? 'yes (if (ref box 'x) 'yes 'no)))
+    ($check (eq? 'no  (if (ref box 'y) 'yes 'no)))
+
+    ;; ldcb -> bn0
+    ($check (eq? 'yes (if g-flag 'yes 'no)))
+    (set! g-flag #f)
+    ($check (eq? 'no  (if g-flag 'yes 'no)))
+    (set! g-flag #t)
+
+    ;; cmp -> bn0 (multi-use cmp result so it isn't fused to bcmp)
+    (let ((a (id 3)) (b (id 3)) (c (id 4)))
+      (let ((eq1 (= a b)))
+        ($check (eq? 'same (if eq1 'same 'diff)))
+        ($check (eq? #t eq1)))
+      (let ((eq2 (= a c)))
+        ($check (eq? 'diff (if eq2 'same 'diff)))
+        ($check (eq? #f eq2))))))
+
+(test-bn0)

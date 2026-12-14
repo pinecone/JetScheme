@@ -480,6 +480,7 @@ int main(int argc, char* argv[])
 	gen.op("gef").writes_i0().float_of("ge", "Comparison");
 
 	gen.op("bn").args(u16("src"), u32("size"));
+	gen.op("bn0").args(u32("size"));
 	gen.op("bcmp").if_cmp().args(u16("a"), u16("b"), u32("size"));
 	gen.op("bcmpi").if_cmp().args(u16("a"), u32("size"), u64("imm")).i_of("bcmp");
 	gen.op("beq").if_cmp().args(u16("a"), u16("b"), u32("size"));

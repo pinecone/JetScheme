@@ -2595,6 +2595,7 @@ static constexpr auto& op_gei = op_binop_ri_impl<ge_atoms<RhsCheck::TrustedNumbe
 enum class IfMode
 {
 	TestRegister,
+	TestI0,
 	CompareRegister,
 	CompareConstant
 };
@@ -2607,6 +2608,10 @@ JET_PRESERVE_NONE static void op_if_impl(VM_OP_PARAMS)
 	if constexpr (Mode == IfMode::TestRegister)
 	{
 		branch_taken = !is_true(frame_regs[op->src]);
+	}
+	else if constexpr (Mode == IfMode::TestI0)
+	{
+		branch_taken = !is_true(i0);
 	}
 	else
 	{
@@ -2626,6 +2631,7 @@ JET_PRESERVE_NONE static void op_if_impl(VM_OP_PARAMS)
 }
 
 static constexpr auto& op_bn = op_if_impl<OP_bn, nullptr, IfMode::TestRegister>;
+static constexpr auto& op_bn0 = op_if_impl<OP_bn0, nullptr, IfMode::TestI0>;
 static constexpr auto& op_bcmp = op_if_impl<OP_bcmp, numeq_atoms<RhsCheck::Dynamic>, IfMode::CompareRegister>;
 static constexpr auto& op_beq = op_if_impl<OP_beq, eq_atoms, IfMode::CompareRegister>;
 static constexpr auto& op_blt = op_if_impl<OP_blt, lt_atoms<RhsCheck::Dynamic>, IfMode::CompareRegister>;

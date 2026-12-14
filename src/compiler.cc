@@ -7128,6 +7128,13 @@ namespace
 						curr.op = Opcode::mul0;
 					}
 				}
+				else if (curr.op == Opcode::bn)
+				{
+					if (auto prev_dst = i0_producer_dst(prev); prev_dst && *prev_dst == curr.u.label.src)
+					{
+						curr.op = Opcode::bn0;
+					}
+				}
 				else if (unboxed_float_kind(curr.op) != UnboxedFloatKind::None
 				         && (curr.unboxed_float_mode == UnboxedFloatMode::Start
 				             || curr.unboxed_float_mode == UnboxedFloatMode::StartImm))
@@ -7420,6 +7427,16 @@ namespace
 					op.src = i.u.label.src;
 					op.size = narrow_or_die<uint32_t>(db, i.loc,
 						label_target(i.loc, label_pos, i.u.label.id) - (bc.size() + op_words<OP_bn>()));
+					emit_operand(bc, op);
+					break;
+				}
+
+				case Opcode::bn0:
+				{
+					emit_opcode(bc, Opcode::bn0);
+					OP_bn0 op{};
+					op.size = narrow_or_die<uint32_t>(db, i.loc,
+						label_target(i.loc, label_pos, i.u.label.id) - (bc.size() + op_words<OP_bn0>()));
 					emit_operand(bc, op);
 					break;
 				}
