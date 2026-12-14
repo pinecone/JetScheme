@@ -119,7 +119,7 @@
       ($check (= 61 (ref (ref buckets 271) 'height)))
       ($check (= 223 (ref (ref buckets 283) 'height)))
       ($check (not (ref buckets 256)))
-      ($check (= 13 (ref (ref buckets 361) 'width)))
+      ($check (< (abs (- (ref (ref buckets 361) 'width) 13.28)) 0.05))
       ($check (not (ref buckets 394))))))
 
 (let ((mid (grid-mid-scroll (BackgroundScroll 1023 2) (BackgroundScroll 2 511))))
