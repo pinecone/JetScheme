@@ -5383,6 +5383,26 @@ namespace
 			}
 		}
 
+		void unboxed_float_strip_store(LirInst& previous)
+		{
+			UnboxedFloatMode mode;
+			switch (previous.unboxed_float_mode)
+			{
+				case UnboxedFloatMode::StoreLeft:
+					mode = UnboxedFloatMode::Left;
+					break;
+				case UnboxedFloatMode::StoreRight:
+					mode = UnboxedFloatMode::Right;
+					break;
+				case UnboxedFloatMode::StoreImm:
+					mode = UnboxedFloatMode::Imm;
+					break;
+				default:
+					mode = is_iform(previous.op) ? UnboxedFloatMode::StartImm : UnboxedFloatMode::Start;
+			}
+			unboxed_float_rewrite(previous.loc, previous, *unboxed_float_opcode(previous.op), mode);
+		}
+
 		void emit_arithmetic(Expr* expression, LirInst inst)
 		{
 			LirLambda& lambda{current_lambda()};
@@ -5405,22 +5425,7 @@ namespace
 				{
 					// Previous has not been consumed yet, so it is either boxed or a
 					// Store* tail of an active chain.
-					UnboxedFloatMode mode;
-					switch (previous.unboxed_float_mode)
-					{
-						case UnboxedFloatMode::StoreLeft:
-							mode = UnboxedFloatMode::Left;
-							break;
-						case UnboxedFloatMode::StoreRight:
-							mode = UnboxedFloatMode::Right;
-							break;
-						case UnboxedFloatMode::StoreImm:
-							mode = UnboxedFloatMode::Imm;
-							break;
-						default:
-							mode = is_iform(previous.op) ? UnboxedFloatMode::StartImm : UnboxedFloatMode::Start;
-					}
-					unboxed_float_rewrite(previous.loc, previous, *unboxed_float_opcode(previous.op), mode);
+					unboxed_float_strip_store(previous);
 					unboxed_float_rewrite(
 						expression->loc,
 						inst,
@@ -5871,20 +5876,29 @@ namespace
 		{
 			Compiler::OpSelection sel = selection(expr, "SetRef");
 			LirInst i = inst(sel.op);
-			i.u.field.obj = emit_to_any_reg(expr->set_ref.obj);
+			uint16_t obj = emit_to_any_reg(expr->set_ref.obj);
 			bool literal_key{is_iform(sel.op)};
 			if (literal_key)
 			{
+				i.u.field_imm.obj = obj;
 				i.u.field_imm.key = literal_imm(expr->set_ref.key);
 			}
 			else
 			{
+				i.u.field.obj = obj;
 				i.u.field.key = emit_to_any_reg(expr->set_ref.key);
 			}
 			uint16_t v = emit_to_any_reg(expr->set_ref.value);
-			i.u.field.val = v;
+			if (literal_key)
+			{
+				i.u.field_imm.val = v;
+			}
+			else
+			{
+				i.u.field.val = v;
+			}
 			emit(expr->loc, i);
-			release_if_temp(i.u.field.obj);
+			release_if_temp(obj);
 			if (!literal_key)
 			{
 				release_if_temp(i.u.field.key);
@@ -5896,30 +5910,54 @@ namespace
 												uint16_t dst, Expr* fallback = nullptr)
 		{
 			LirInst i = inst(sel.op);
-			i.u.field.dst = dst;
-			i.u.field.obj = emit_to_any_reg(receiver);
+			uint16_t obj = emit_to_any_reg(receiver);
 			bool literal_key{is_iform(sel.op)};
 			if (literal_key)
 			{
+				i.u.field_imm.dst = dst;
+				i.u.field_imm.obj = obj;
 				i.u.field_imm.key = literal_imm(key);
 			}
 			else
 			{
+				i.u.field.dst = dst;
+				i.u.field.obj = obj;
 				i.u.field.key = emit_to_any_reg(key);
 			}
+			uint16_t dfl = 0;
 			if (fallback)
 			{
-				i.u.field.val = emit_to_any_reg(fallback);
+				dfl = emit_to_any_reg(fallback);
+				if (literal_key)
+				{
+					i.u.field_imm.val = dfl;
+				}
+				else
+				{
+					i.u.field.val = dfl;
+				}
+			}
+			else if (sel.op == Opcode::ldk)
+			{
+				LirLambda& lambda{current_lambda()};
+				if (lambda.producer && i.u.field.key == lambda.producer.dst && i.u.field.obj != lambda.producer.dst
+				    && (key == lambda.producer.expr
+				        || (lambda.producer.binding && key->kind == ExprKind::VarRef
+				            && binding_key(db.binding(key)) == *lambda.producer.binding)))
+				{
+					unboxed_float_strip_store(lambda.code[lambda.producer.inst_idx]);
+					i.op = Opcode::ldkd0;
+				}
 			}
 			emit(expr->loc, i);
-			release_if_temp(i.u.field.obj);
+			release_if_temp(obj);
 			if (!literal_key)
 			{
 				release_if_temp(i.u.field.key);
 			}
 			if (fallback)
 			{
-				release_if_temp(i.u.field.val);
+				release_if_temp(dfl);
 			}
 		}
 
@@ -6988,6 +7026,111 @@ namespace
 			}
 			L.code.resize(write);
 
+			auto i0_producer_dst = [](const LirInst& prev) -> std::optional<uint16_t>
+			{
+				static_assert(offsetof(decltype(LirInst::u), mov) == 0);
+				static_assert(offsetof(decltype(LirInst::u.mov), dst) == 0);
+				static_assert(offsetof(decltype(LirInst::u.ldi), dst) == 0);
+				static_assert(offsetof(decltype(LirInst::u.load), dst) == 0);
+				static_assert(offsetof(decltype(LirInst::u.arith), dst) == 0);
+				static_assert(offsetof(decltype(LirInst::u.arith_imm), dst) == 0);
+				static_assert(offsetof(decltype(LirInst::u.field), dst) == 0);
+				static_assert(offsetof(decltype(LirInst::u.field_imm), dst) == 0);
+				if (!OPCODE_INFO[static_cast<size_t>(prev.op)].writes_i0)
+				{
+					return std::nullopt;
+				}
+				return prev.u.mov.dst;
+			};
+			auto d0_store_dst = [](const LirInst& prev) -> std::optional<uint16_t>
+			{
+				UnboxedFloatKind kind{unboxed_float_kind(prev.op)};
+				if (kind != UnboxedFloatKind::None && kind != UnboxedFloatKind::Comparison
+				    && (prev.unboxed_float_mode == UnboxedFloatMode::StoreLeft
+				        || prev.unboxed_float_mode == UnboxedFloatMode::StoreRight
+				        || prev.unboxed_float_mode == UnboxedFloatMode::StoreImm))
+				{
+					return prev.u.arith.dst;
+				}
+				return std::nullopt;
+			};
+			for (size_t idx = 1; idx < L.code.size(); ++idx)
+			{
+				const LirInst& prev{L.code[idx - 1]};
+				LirInst& curr{L.code[idx]};
+				if (curr.op == Opcode::ldk)
+				{
+					if (auto d0_dst = d0_store_dst(prev); d0_dst && *d0_dst == curr.u.field.key)
+					{
+						curr.op = Opcode::ldkd0;
+					}
+					else if (auto prev_dst = i0_producer_dst(prev))
+					{
+						if (*prev_dst == curr.u.field.key)
+						{
+							curr.op = Opcode::ldk0;
+						}
+						else if (*prev_dst == curr.u.field.obj)
+						{
+							curr.op = Opcode::ldko0;
+						}
+					}
+				}
+				else if (curr.op == Opcode::stk)
+				{
+					if (auto prev_dst = i0_producer_dst(prev))
+					{
+						if (*prev_dst == curr.u.field.val)
+						{
+							curr.op = Opcode::stkv0;
+						}
+						else if (*prev_dst == curr.u.field.obj)
+						{
+							curr.op = Opcode::stko0;
+						}
+					}
+				}
+				else if (curr.op == Opcode::ldki)
+				{
+					if (auto prev_dst = i0_producer_dst(prev); prev_dst && *prev_dst == curr.u.field_imm.obj)
+					{
+						curr.op = Opcode::ldkio0;
+					}
+				}
+				else if (curr.op == Opcode::stki)
+				{
+					if (auto d0_dst = d0_store_dst(prev); d0_dst && *d0_dst == curr.u.field_imm.val)
+					{
+						curr.op = Opcode::stkivd0;
+					}
+				}
+				else if (curr.op == Opcode::add)
+				{
+					if (auto prev_dst = i0_producer_dst(prev); prev_dst && *prev_dst == curr.u.arith.rhs)
+					{
+						curr.op = Opcode::add0;
+					}
+				}
+				else if (curr.op == Opcode::mul)
+				{
+					if (auto prev_dst = i0_producer_dst(prev); prev_dst && *prev_dst == curr.u.arith.rhs)
+					{
+						curr.op = Opcode::mul0;
+					}
+				}
+				else if (unboxed_float_kind(curr.op) != UnboxedFloatKind::None
+				         && (curr.unboxed_float_mode == UnboxedFloatMode::Start
+				             || curr.unboxed_float_mode == UnboxedFloatMode::StartImm))
+				{
+					if (auto prev_dst = i0_producer_dst(prev); prev_dst && *prev_dst == curr.u.arith.lhs)
+					{
+						curr.unboxed_float_mode = curr.unboxed_float_mode == UnboxedFloatMode::Start
+						                          ? UnboxedFloatMode::StartI0
+						                          : UnboxedFloatMode::StartI0Imm;
+					}
+				}
+			}
+
 			std::unordered_map<uint32_t, size_t> label_pos;
 			size_t off = 0;
 			int last_line = 0;
@@ -7172,8 +7315,22 @@ namespace
 				}
 
 				case Opcode::add: emit_binary.template operator()<OP_add>(); break;
+				case Opcode::add0:
+				{
+					emit_opcode(bc, Opcode::add0);
+					OP_add0 op{i.u.arith.dst, i.u.arith.lhs};
+					emit_operand(bc, op);
+					break;
+				}
 				case Opcode::sub: emit_binary.template operator()<OP_sub>(); break;
 				case Opcode::mul: emit_binary.template operator()<OP_mul>(); break;
+				case Opcode::mul0:
+				{
+					emit_opcode(bc, Opcode::mul0);
+					OP_mul0 op{i.u.arith.dst, i.u.arith.lhs};
+					emit_operand(bc, op);
+					break;
+				}
 				case Opcode::div: emit_binary.template operator()<OP_div>(); break;
 				case Opcode::ash: emit_binary.template operator()<OP_ash>(); break;
 				case Opcode::band: emit_binary.template operator()<OP_band>(); break;
@@ -7224,6 +7381,7 @@ namespace
 					JETC_DIE_UNLESS(db, i.loc, unboxed_float_valid(i.op, i.unboxed_float_mode),
 												 "codegen: invalid unboxed float instruction");
 					uint64_t rhs = i.unboxed_float_mode == UnboxedFloatMode::StartImm
+					               || i.unboxed_float_mode == UnboxedFloatMode::StartI0Imm
 					               || i.unboxed_float_mode == UnboxedFloatMode::Imm
 					               || i.unboxed_float_mode == UnboxedFloatMode::StoreImm
 					               ? i.u.arith_imm.imm
@@ -7366,6 +7524,36 @@ namespace
 					break;
 				}
 
+				case Opcode::ldk0:
+				{
+					emit_opcode(bc, Opcode::ldk0);
+					OP_ldk0 op{};
+					op.dst = i.u.field.dst;
+					op.obj = i.u.field.obj;
+					emit_operand(bc, op);
+					break;
+				}
+
+				case Opcode::ldkd0:
+				{
+					emit_opcode(bc, Opcode::ldkd0);
+					OP_ldkd0 op{};
+					op.dst = i.u.field.dst;
+					op.obj = i.u.field.obj;
+					emit_operand(bc, op);
+					break;
+				}
+
+				case Opcode::ldko0:
+				{
+					emit_opcode(bc, Opcode::ldko0);
+					OP_ldko0 op{};
+					op.dst = i.u.field.dst;
+					op.key = i.u.field.key;
+					emit_operand(bc, op);
+					break;
+				}
+
 				case Opcode::stk:
 				{
 					emit_opcode(bc, Opcode::stk);
@@ -7377,12 +7565,42 @@ namespace
 					break;
 				}
 
+				case Opcode::stkv0:
+				{
+					emit_opcode(bc, Opcode::stkv0);
+					OP_stkv0 op{};
+					op.obj = i.u.field.obj;
+					op.key = i.u.field.key;
+					emit_operand(bc, op);
+					break;
+				}
+
+				case Opcode::stko0:
+				{
+					emit_opcode(bc, Opcode::stko0);
+					OP_stko0 op{};
+					op.key = i.u.field.key;
+					op.val = i.u.field.val;
+					emit_operand(bc, op);
+					break;
+				}
+
 				case Opcode::ldki:
 				{
 					emit_opcode(bc, Opcode::ldki);
 					OP_ldki op{};
-					op.dst = i.u.field.dst;
-					op.obj = i.u.field.obj;
+					op.dst = i.u.field_imm.dst;
+					op.obj = i.u.field_imm.obj;
+					op.key = i.u.field_imm.key;
+					emit_operand(bc, op);
+					break;
+				}
+
+				case Opcode::ldkio0:
+				{
+					emit_opcode(bc, Opcode::ldkio0);
+					OP_ldkio0 op{};
+					op.dst = i.u.field_imm.dst;
 					op.key = i.u.field_imm.key;
 					emit_operand(bc, op);
 					break;
@@ -7392,9 +7610,19 @@ namespace
 				{
 					emit_opcode(bc, Opcode::stki);
 					OP_stki op{};
-					op.obj = i.u.field.obj;
+					op.obj = i.u.field_imm.obj;
 					op.key = i.u.field_imm.key;
-					op.val = i.u.field.val;
+					op.val = i.u.field_imm.val;
+					emit_operand(bc, op);
+					break;
+				}
+
+				case Opcode::stkivd0:
+				{
+					emit_opcode(bc, Opcode::stkivd0);
+					OP_stkivd0 op{};
+					op.obj = i.u.field_imm.obj;
+					op.key = i.u.field_imm.key;
 					emit_operand(bc, op);
 					break;
 				}
@@ -7414,8 +7642,8 @@ namespace
 				{
 					emit_opcode(bc, Opcode::ldkmi);
 					OP_ldkmi op{};
-					op.dst = i.u.field.dst;
-					op.obj = i.u.field.obj;
+					op.dst = i.u.field_imm.dst;
+					op.obj = i.u.field_imm.obj;
 					op.key = i.u.field_imm.key;
 					emit_operand(bc, op);
 					break;
@@ -7437,10 +7665,10 @@ namespace
 				{
 					emit_opcode(bc, Opcode::ldkdi);
 					OP_ldkdi op{};
-					op.dst = i.u.field.dst;
-					op.obj = i.u.field.obj;
+					op.dst = i.u.field_imm.dst;
+					op.obj = i.u.field_imm.obj;
 					op.key = i.u.field_imm.key;
-					op.dfl = i.u.field.val;
+					op.dfl = i.u.field_imm.val;
 					emit_operand(bc, op);
 					break;
 				}

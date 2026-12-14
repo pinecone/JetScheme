@@ -946,7 +946,41 @@ enum class FieldKeySource : uint8_t
 {
 	Register,
 	Imm,
+	I0,
+	D0,
 };
+
+enum class FieldObjSource : uint8_t
+{
+	Register,
+	I0,
+};
+
+enum class FieldValSource : uint8_t
+{
+	Register,
+	I0,
+	D0,
+};
+
+struct FieldAddr
+{
+	FieldKeySource key{FieldKeySource::Register};
+	FieldObjSource obj{FieldObjSource::Register};
+	FieldValSource val{FieldValSource::Register};
+};
+
+namespace field_addr
+{
+	inline constexpr FieldAddr reg{};
+	inline constexpr FieldAddr imm{.key = FieldKeySource::Imm};
+	inline constexpr FieldAddr key_i0{.key = FieldKeySource::I0};
+	inline constexpr FieldAddr key_d0{.key = FieldKeySource::D0};
+	inline constexpr FieldAddr obj_i0{.obj = FieldObjSource::I0};
+	inline constexpr FieldAddr imm_obj_i0{.key = FieldKeySource::Imm, .obj = FieldObjSource::I0};
+	inline constexpr FieldAddr val_i0{.val = FieldValSource::I0};
+	inline constexpr FieldAddr imm_val_d0{.key = FieldKeySource::Imm, .val = FieldValSource::D0};
+}
 
 enum class FieldMiss
 {
@@ -955,13 +989,22 @@ enum class FieldMiss
 	Default,
 };
 
-template <FieldAccess access, FieldKeySource key_source, FieldMiss miss = FieldMiss::Die>
+template <FieldAccess access, FieldAddr addr, FieldMiss miss = FieldMiss::Die>
 constexpr Opcode field_opcode =
 	access == FieldAccess::Store
-	? (key_source == FieldKeySource::Imm ? Opcode::stki : Opcode::stk)
-	: miss == FieldMiss::Hole ? (key_source == FieldKeySource::Imm ? Opcode::ldkmi : Opcode::ldkm)
-	: miss == FieldMiss::Default ? (key_source == FieldKeySource::Imm ? Opcode::ldkdi : Opcode::ldkd)
-	: (key_source == FieldKeySource::Imm ? Opcode::ldki : Opcode::ldk);
+	? (addr.key == FieldKeySource::Imm
+	   ? (addr.val == FieldValSource::D0 ? Opcode::stkivd0 : Opcode::stki)
+	   : addr.obj == FieldObjSource::I0 ? Opcode::stko0
+	   : addr.val == FieldValSource::I0 ? Opcode::stkv0
+	   : Opcode::stk)
+	: miss == FieldMiss::Hole ? (addr.key == FieldKeySource::Imm ? Opcode::ldkmi : Opcode::ldkm)
+	: miss == FieldMiss::Default ? (addr.key == FieldKeySource::Imm ? Opcode::ldkdi : Opcode::ldkd)
+	: (addr.key == FieldKeySource::Imm
+	   ? (addr.obj == FieldObjSource::I0 ? Opcode::ldkio0 : Opcode::ldki)
+	   : addr.key == FieldKeySource::I0 ? Opcode::ldk0
+	   : addr.key == FieldKeySource::D0 ? Opcode::ldkd0
+	   : addr.obj == FieldObjSource::I0 ? Opcode::ldko0
+	   : Opcode::ldk);
 
 template <FieldMiss miss, typename Instr>
 JET_ALWAYS_INLINE Atom field_miss_value(Instr* op, Atom* frame_regs)
@@ -976,16 +1019,54 @@ JET_ALWAYS_INLINE Atom field_miss_value(Instr* op, Atom* frame_regs)
 	}
 }
 
-template <FieldKeySource key_source, typename Op>
-JET_ALWAYS_INLINE Atom field_key(VmState& s, const Op* op, Atom* frame_regs)
+template <FieldAddr addr, typename Op>
+JET_ALWAYS_INLINE Atom field_key(const Op* op, Atom* frame_regs, Atom i0, double unboxed_float)
 {
-	if constexpr (key_source == FieldKeySource::Imm)
+	if constexpr (addr.key == FieldKeySource::Imm)
 	{
 		return Atom::from_bits(op->key);
+	}
+	else if constexpr (addr.key == FieldKeySource::I0)
+	{
+		return i0;
+	}
+	else if constexpr (addr.key == FieldKeySource::D0)
+	{
+		return Atom::from_double(unboxed_float);
 	}
 	else
 	{
 		return frame_regs[op->key];
+	}
+}
+
+template <FieldAddr addr, typename Op>
+JET_ALWAYS_INLINE Atom field_obj(const Op* op, Atom* frame_regs, Atom i0)
+{
+	if constexpr (addr.obj == FieldObjSource::I0)
+	{
+		return i0;
+	}
+	else
+	{
+		return frame_regs[op->obj];
+	}
+}
+
+template <FieldAddr addr, typename Op>
+JET_ALWAYS_INLINE Atom field_val(const Op* op, Atom* frame_regs, Atom i0, double unboxed_float)
+{
+	if constexpr (addr.val == FieldValSource::I0)
+	{
+		return i0;
+	}
+	else if constexpr (addr.val == FieldValSource::D0)
+	{
+		return Atom::from_double(unboxed_float);
+	}
+	else
+	{
+		return frame_regs[op->val];
 	}
 }
 
@@ -1003,6 +1084,21 @@ template <FieldAccess access>
 		JET_DIE(&s, "{}: expected a non-negative integer index", op);
 	}
 	JET_DIE(&s, "{}: index out of bounds", op);
+}
+
+JET_ALWAYS_INLINE inline bool index_of_double(size_t size, double value, size_t& index)
+{
+	if (!(value >= 0.0 && value < static_cast<double>(size))) [[unlikely]]
+	{
+		return false;
+	}
+	size_t i{static_cast<size_t>(value)};
+	if (static_cast<double>(i) != value) [[unlikely]]
+	{
+		return false;
+	}
+	index = i;
+	return true;
 }
 
 template <FieldKeySource key_source, typename Instr>
@@ -1034,6 +1130,30 @@ JET_ALWAYS_INLINE bool index_of_key(size_t size, Atom key, Instr& op, size_t& in
 	return true;
 }
 
+template <FieldAddr addr, typename Instr>
+JET_ALWAYS_INLINE bool index_of_field(size_t size, Instr* op, Atom* frame_regs, Atom i0,
+                                      double unboxed_float, size_t& index)
+{
+	if constexpr (addr.key == FieldKeySource::D0)
+	{
+		return index_of_double(size, unboxed_float, index);
+	}
+	else
+	{
+		return index_of_key<addr.key>(size, field_key<addr>(op, frame_regs, i0, unboxed_float), *op, index);
+	}
+}
+
+inline constexpr std::array<uint64_t, 256> U8_ATOMS = []
+{
+	std::array<uint64_t, 256> table{};
+	for (size_t i = 0; i < 256; ++i)
+	{
+		table[i] = std::bit_cast<uint64_t>(static_cast<double>(i));
+	}
+	return table;
+}();
+
 template <typename T>
 JET_ALWAYS_INLINE Atom container_load(T& container, size_t index)
 {
@@ -1043,7 +1163,7 @@ JET_ALWAYS_INLINE Atom container_load(T& container, size_t index)
 	}
 	else if constexpr (std::is_same_v<T, ByteVector>)
 	{
-		return box(Number::trusted(container[index]));
+		return Atom::from_bits(U8_ATOMS[container[index]]);
 	}
 	else
 	{
@@ -1075,19 +1195,20 @@ struct ContainerAccess
 {
 	static constexpr bool is_struct = false;
 	static constexpr bool caches_keys = false;
+	static constexpr bool is_mutable = true;
 	static constexpr int tag = dynamic_type<T>::tag;
 
-	template <FieldKeySource key_source, typename Op>
-	JET_ALWAYS_INLINE static bool load_fast(VmState& s, Op* op, Atom* frame_regs)
+	template <FieldAddr addr, typename Op>
+	JET_ALWAYS_INLINE static bool load_fast(VmState&, Op* op, Atom* frame_regs, Atom& i0, double unboxed_float)
 	{
-		T& container = *unbox<T>(frame_regs[op->obj]);
+		T& container = *unbox<T>(field_obj<addr>(op, frame_regs, i0));
 		size_t index;
-		Atom key = field_key<key_source>(s, op, frame_regs);
-		if (!index_of_key<key_source>(container.size(), key, *op, index)) [[unlikely]]
+		if (!index_of_field<addr>(container.size(), op, frame_regs, i0, unboxed_float, index)) [[unlikely]]
 		{
 			return false;
 		}
-		frame_regs[op->dst] = container_load(container, index);
+		i0 = container_load(container, index);
+		frame_regs[op->dst] = i0;
 		return true;
 	}
 
@@ -1111,34 +1232,33 @@ struct ContainerAccess
 		return container_load(container, index);
 	}
 
-	template <FieldKeySource key_source, typename Instr>
+	template <FieldAddr addr, typename Instr>
 	JET_NOINLINE JET_PRESERVE_NONE static void op_load_slow(VM_OP_PARAMS)
 	{
 		Instr* op{reinterpret_cast<Instr*>(pc)};
-		die_field_index<FieldAccess::Load>(s, field_key<key_source>(s, op, frame_regs));
+		die_field_index<FieldAccess::Load>(s, field_key<addr>(op, frame_regs, i0, unboxed_float));
 	}
 
-	template <FieldKeySource key_source, typename Instr>
-	JET_ALWAYS_INLINE static bool store_fast(VmState& s, Instr* op, Atom* frame_regs)
+	template <FieldAddr addr, typename Instr>
+	JET_ALWAYS_INLINE static bool store_fast(VmState&, Instr* op, Atom* frame_regs, Atom i0, double unboxed_float)
 	{
-		T& container = *unbox<T>(frame_regs[op->obj]);
+		T& container = *unbox<T>(field_obj<addr>(op, frame_regs, i0));
 		size_t index;
-		Atom key = field_key<key_source>(s, op, frame_regs);
-		if (!index_of_key<key_source>(container.size(), key, *op, index)) [[unlikely]]
+		if (!index_of_field<addr>(container.size(), op, frame_regs, i0, unboxed_float, index)) [[unlikely]]
 		{
 			return false;
 		}
-		return container_store(container, index, frame_regs[op->val]);
+		return container_store(container, index, field_val<addr>(op, frame_regs, i0, unboxed_float));
 	}
 
-	template <FieldKeySource key_source, typename Instr>
+	template <FieldAddr addr, typename Instr>
 	JET_NOINLINE JET_PRESERVE_NONE static void op_store_slow(VM_OP_PARAMS)
 	{
 		Instr* op{reinterpret_cast<Instr*>(pc)};
-		T& container = *unbox<T>(frame_regs[op->obj]);
+		T& container = *unbox<T>(field_obj<addr>(op, frame_regs, i0));
 		size_t index;
-		Atom key = field_key<key_source>(s, op, frame_regs);
-		if (!index_of_key<key_source>(container.size(), key, *op, index))
+		Atom key = field_key<addr>(op, frame_regs, i0, unboxed_float);
+		if (!index_of_key<addr.key>(container.size(), key, *op, index))
 		{
 			die_field_index<FieldAccess::Store>(s, key);
 		}
@@ -1148,13 +1268,9 @@ struct ContainerAccess
 
 struct StringAccess : ContainerAccess<String>
 {
-	template <FieldKeySource key_source, typename Instr>
-	JET_ALWAYS_INLINE static bool store_fast(VmState&, Instr*, Atom*)
-	{
-		return false;
-	}
+	static constexpr bool is_mutable = false;
 
-	template <FieldKeySource key_source, typename Instr>
+	template <FieldAddr addr, typename Instr>
 	JET_NOINLINE JET_PRESERVE_NONE static void op_store_slow(VM_OP_PARAMS)
 	{
 		JET_DIE(&s, "setf!: strings are immutable");
@@ -1181,35 +1297,37 @@ JET_NOINLINE JET_PRESERVE_NONE void die_field_receiver(VM_OP_PARAMS)
 	JET_DIE(&s, "{}: unsupported receiver type", access == FieldAccess::Store ? "setf!" : "ref");
 }
 
-template <typename Access, FieldMiss miss, FieldKeySource key_source, typename Instr>
+template <typename Access, FieldMiss miss, FieldAddr addr, typename Instr>
 JET_NOINLINE JET_PRESERVE_NONE void op_field_load_miss(VM_OP_PARAMS)
 {
 	Instr* op{reinterpret_cast<Instr*>(pc)};
-	Atom value = Access::load_or_hole(s, frame_regs[op->obj], field_key<key_source>(s, op, frame_regs));
-	frame_regs[op->dst] = is_hole(value) ? field_miss_value<miss>(op, frame_regs) : value;
+	Atom value = Access::load_or_hole(s, frame_regs[op->obj], field_key<addr>(op, frame_regs, i0, unboxed_float));
+	i0 = is_hole(value) ? field_miss_value<miss>(op, frame_regs) : value;
+	frame_regs[op->dst] = i0;
 	pc += sizeof(*op);
 	DISPATCH();
 }
 
-template <FieldMiss miss, FieldKeySource key_source, typename Instr>
+template <FieldMiss miss, FieldAddr addr, typename Instr>
 JET_NOINLINE JET_PRESERVE_NONE void op_field_hole_receiver(VM_OP_PARAMS)
 {
 	Instr* op{reinterpret_cast<Instr*>(pc)};
-	frame_regs[op->dst] = field_miss_value<miss>(op, frame_regs);
+	i0 = field_miss_value<miss>(op, frame_regs);
+	frame_regs[op->dst] = i0;
 	pc += sizeof(*op);
 	DISPATCH();
 }
 
-template <FieldAccess access, FieldKeySource key_source, FieldMiss miss, typename Instr>
+template <FieldAccess access, FieldAddr addr, FieldMiss miss, typename Instr>
 JET_PRESERVE_NONE void op_field_impl(VM_OP_PARAMS)
 {
 	Instr* op{reinterpret_cast<Instr*>(pc)};
-	Atom object = frame_regs[op->obj];
+	Atom object = field_obj<addr>(op, frame_regs, i0);
 	if constexpr (access == FieldAccess::Load && miss != FieldMiss::Die)
 	{
 		if (is_hole(object)) [[unlikely]]
 		{
-			JET_MUSTTAIL return op_field_hole_receiver<miss, key_source, Instr>(VM_OP_ARGS);
+			JET_MUSTTAIL return op_field_hole_receiver<miss, addr, Instr>(VM_OP_ARGS);
 		}
 	}
 	const ObjShape* shape = shape_of(object);
@@ -1218,26 +1336,36 @@ JET_PRESERVE_NONE void op_field_impl(VM_OP_PARAMS)
 	{
 		if constexpr (access == FieldAccess::Store)
 		{
-			handler = key_source == FieldKeySource::Imm ? shape->stfk_handler : shape->stf_handler;
+			handler = addr.key == FieldKeySource::Imm
+			        ? (addr.val == FieldValSource::D0 ? shape->stfk_vd0_handler : shape->stfk_handler)
+			        : addr.obj == FieldObjSource::I0  ? shape->stf_o0_handler
+			        : addr.val == FieldValSource::I0  ? shape->stf_v0_handler
+			                                          : shape->stf_handler;
 		}
 		else if constexpr (miss == FieldMiss::Die)
 		{
-			handler = key_source == FieldKeySource::Imm ? shape->ldfk_handler : shape->ldf_handler;
+			handler = addr.key == FieldKeySource::Imm
+			        ? (addr.obj == FieldObjSource::I0 ? shape->ldfk_o0_handler : shape->ldfk_handler)
+			        : addr.key == FieldKeySource::I0  ? shape->ldf_k0_handler
+			        : addr.key == FieldKeySource::D0  ? shape->ldf_kd0_handler
+			        : addr.obj == FieldObjSource::I0  ? shape->ldf_o0_handler
+			                                          : shape->ldf_handler;
 		}
 		else if constexpr (miss == FieldMiss::Hole)
 		{
-			handler = key_source == FieldKeySource::Imm ? shape->ldfkh_handler : shape->ldfh_handler;
+			handler = addr.key == FieldKeySource::Imm ? shape->ldfkh_handler : shape->ldfh_handler;
 		}
 		else
 		{
-			handler = key_source == FieldKeySource::Imm ? shape->ldfko_handler : shape->ldfo_handler;
+			handler = addr.key == FieldKeySource::Imm ? shape->ldfko_handler : shape->ldfo_handler;
 		}
 	}
 	if (!handler) [[unlikely]]
 	{
 		JET_MUSTTAIL return die_field_receiver<access>(VM_OP_ARGS);
 	}
-	JET_PROFILE_FIELD_DISPATCH((field_opcode<access, key_source>), profile_field_receiver(object), false);
+	JET_PROFILE_FIELD_DISPATCH((field_opcode<access, addr, miss>),
+	                           profile_field_receiver(object), false);
 	op->dispatch_key = object.tag_is<jet_tag::struct_>()
 	                      ? std::bit_cast<uint64_t>(unbox<Struct>(object)->type)
 	                      : type_bits(object);
@@ -1247,67 +1375,87 @@ JET_PRESERVE_NONE void op_field_impl(VM_OP_PARAMS)
 	JET_MUSTTAIL return handler(VM_OP_ARGS);
 }
 
-template <typename Access, FieldKeySource key_source, FieldMiss miss, typename Instr>
+template <typename Access, FieldAddr addr, FieldMiss miss, typename Instr>
 JET_PRESERVE_NONE void op_field_load_fast(VM_OP_PARAMS)
 {
 	Instr* op{reinterpret_cast<Instr*>(pc)};
-	Atom object = frame_regs[op->obj];
+	Atom object = field_obj<addr>(op, frame_regs, i0);
 	if (!field_receiver_matches<Access>(object, op->dispatch_key)) [[unlikely]]
 	{
-		JET_MUSTTAIL return op_field_impl<FieldAccess::Load, key_source, miss, Instr>(VM_OP_ARGS);
+		JET_MUSTTAIL return op_field_impl<FieldAccess::Load, addr, miss, Instr>(VM_OP_ARGS);
 	}
-	JET_PROFILE_FIELD_DISPATCH((field_opcode<FieldAccess::Load, key_source, miss>),
+	JET_PROFILE_FIELD_DISPATCH((field_opcode<FieldAccess::Load, addr, miss>),
 	                           profile_field_receiver(object), true);
-	if (!Access::template load_fast<key_source>(s, op, frame_regs)) [[unlikely]]
+	if (!Access::template load_fast<addr>(s, op, frame_regs, i0, unboxed_float)) [[unlikely]]
 	{
 		if constexpr (miss == FieldMiss::Die)
 		{
-			JET_MUSTTAIL return Access::template op_load_slow<key_source, Instr>(VM_OP_ARGS);
+			JET_MUSTTAIL return Access::template op_load_slow<addr, Instr>(VM_OP_ARGS);
 		}
 		else if constexpr (Access::caches_keys)
 		{
-			JET_MUSTTAIL return Access::template op_load_miss<key_source, miss, Instr>(VM_OP_ARGS);
+			JET_MUSTTAIL return Access::template op_load_miss<addr, miss, Instr>(VM_OP_ARGS);
 		}
 		else
 		{
-			JET_MUSTTAIL return op_field_load_miss<Access, miss, key_source, Instr>(VM_OP_ARGS);
+			JET_MUSTTAIL return op_field_load_miss<Access, miss, addr, Instr>(VM_OP_ARGS);
 		}
 	}
 	pc += sizeof(*op);
 	DISPATCH();
 }
 
-template <typename Access, FieldKeySource key_source, typename Instr>
+template <typename Access, FieldAddr addr, typename Instr>
 JET_PRESERVE_NONE void op_field_store_fast(VM_OP_PARAMS)
 {
 	Instr* op{reinterpret_cast<Instr*>(pc)};
-	Atom object = frame_regs[op->obj];
+	Atom object = field_obj<addr>(op, frame_regs, i0);
 	if (!field_receiver_matches<Access>(object, op->dispatch_key)) [[unlikely]]
 	{
-		JET_MUSTTAIL return op_field_impl<FieldAccess::Store, key_source, FieldMiss::Die, Instr>(VM_OP_ARGS);
+		JET_MUSTTAIL return op_field_impl<FieldAccess::Store, addr, FieldMiss::Die, Instr>(VM_OP_ARGS);
 	}
-	JET_PROFILE_FIELD_DISPATCH((field_opcode<FieldAccess::Store, key_source>), profile_field_receiver(object),
-	                           true);
-	if (!Access::template store_fast<key_source>(s, op, frame_regs)) [[unlikely]]
+	JET_PROFILE_FIELD_DISPATCH((field_opcode<FieldAccess::Store, addr, FieldMiss::Die>),
+	                           profile_field_receiver(object), true);
+	if (!Access::template store_fast<addr>(s, op, frame_regs, i0, unboxed_float)) [[unlikely]]
 	{
-		JET_MUSTTAIL return Access::template op_store_slow<key_source, Instr>(VM_OP_ARGS);
+		JET_MUSTTAIL return Access::template op_store_slow<addr, Instr>(VM_OP_ARGS);
 	}
 	pc += sizeof(*op);
 	DISPATCH();
+}
+
+template <typename Access, FieldAddr addr, typename Instr>
+constexpr VmOp field_store_handler()
+{
+	if constexpr (Access::is_mutable)
+	{
+		return op_field_store_fast<Access, addr, Instr>;
+	}
+	else
+	{
+		return Access::template op_store_slow<field_addr::reg, OP_stk>;
+	}
 }
 
 template <typename Access>
 constexpr ObjShape make_field_shape(Atom (*ref_or_die)(VmState&, Atom, Atom),
                                     Cursor* (*iter)(VmState&, Atom))
 {
-	return {op_field_load_fast<Access, FieldKeySource::Register, FieldMiss::Die, OP_ldk>,
-	        op_field_store_fast<Access, FieldKeySource::Register, OP_stk>,
-	        op_field_load_fast<Access, FieldKeySource::Imm, FieldMiss::Die, OP_ldki>,
-	        op_field_store_fast<Access, FieldKeySource::Imm, OP_stki>,
-	        op_field_load_fast<Access, FieldKeySource::Register, FieldMiss::Hole, OP_ldkm>,
-	        op_field_load_fast<Access, FieldKeySource::Imm, FieldMiss::Hole, OP_ldkmi>,
-	        op_field_load_fast<Access, FieldKeySource::Register, FieldMiss::Default, OP_ldkd>,
-	        op_field_load_fast<Access, FieldKeySource::Imm, FieldMiss::Default, OP_ldkdi>,
+	return {op_field_load_fast<Access, field_addr::reg, FieldMiss::Die, OP_ldk>,
+	        op_field_load_fast<Access, field_addr::key_i0, FieldMiss::Die, OP_ldk0>,
+	        op_field_load_fast<Access, field_addr::key_d0, FieldMiss::Die, OP_ldkd0>,
+	        op_field_load_fast<Access, field_addr::obj_i0, FieldMiss::Die, OP_ldko0>,
+	        field_store_handler<Access, field_addr::reg, OP_stk>(),
+	        field_store_handler<Access, field_addr::val_i0, OP_stkv0>(),
+	        field_store_handler<Access, field_addr::obj_i0, OP_stko0>(),
+	        op_field_load_fast<Access, field_addr::imm, FieldMiss::Die, OP_ldki>,
+	        op_field_load_fast<Access, field_addr::imm_obj_i0, FieldMiss::Die, OP_ldkio0>,
+	        field_store_handler<Access, field_addr::imm, OP_stki>(),
+	        field_store_handler<Access, field_addr::imm_val_d0, OP_stkivd0>(),
+	        op_field_load_fast<Access, field_addr::reg, FieldMiss::Hole, OP_ldkm>,
+	        op_field_load_fast<Access, field_addr::imm, FieldMiss::Hole, OP_ldkmi>,
+	        op_field_load_fast<Access, field_addr::reg, FieldMiss::Default, OP_ldkd>,
+	        op_field_load_fast<Access, field_addr::imm, FieldMiss::Default, OP_ldkdi>,
 	        ref_or_die, Access::load_or_hole, iter};
 }
 

@@ -411,17 +411,18 @@ static void print_durations(const char* name, const ProfileDurations& durations)
 
 static void print_fields()
 {
-	constexpr Opcode field_ops[] = {Opcode::ldk, Opcode::stk, Opcode::ldki, Opcode::stki,
-		                            Opcode::ldkm, Opcode::ldkmi, Opcode::ldkd, Opcode::ldkdi};
 	constexpr const char* field_receivers[] = {
 		"vector", "string", "bytevector", "scheme", "tuple", "hashset", "hashmap", "cursor", "other",
 	};
 	print(stderr, "\nfield IC outcomes:\n");
 	print(stderr, " {:<8} {:<9} {:>12} {:>12} {:>12} {:>12} {:>12}\n", "opcode", "receiver", "total",
 	      "hit/hit", "hit/key-miss", "recv-miss/hit", "both-miss");
-	for (Opcode field_op : field_ops)
+	for (int op = 0; op < OPCODE_COUNT; ++op)
 	{
-		int op{static_cast<int>(field_op)};
+		if (!OPCODE_INFO[op].is_field_op)
+		{
+			continue;
+		}
 		for (size_t receiver = 0; receiver < static_cast<size_t>(FieldReceiver::Count); ++receiver)
 		{
 			const FieldProfile& field = g_profile.fields[op][receiver];

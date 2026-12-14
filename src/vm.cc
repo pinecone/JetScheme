@@ -63,6 +63,7 @@ JET_PRESERVE_NONE static void op_bandi_immediate(VM_OP_PARAMS);
 static bool is_unboxed_float_imm_mode(UnboxedFloatMode mode)
 {
 	return mode == UnboxedFloatMode::StartImm
+	       || mode == UnboxedFloatMode::StartI0Imm
 	       || mode == UnboxedFloatMode::Imm
 	       || mode == UnboxedFloatMode::StoreImm;
 }
@@ -1529,22 +1530,21 @@ namespace
 	} shape_table_init;
 }
 
-static constexpr auto& op_ldk =
-	op_field_impl<FieldAccess::Load, FieldKeySource::Register, FieldMiss::Die, OP_ldk>;
-static constexpr auto& op_stk =
-	op_field_impl<FieldAccess::Store, FieldKeySource::Register, FieldMiss::Die, OP_stk>;
-static constexpr auto& op_ldki =
-	op_field_impl<FieldAccess::Load, FieldKeySource::Imm, FieldMiss::Die, OP_ldki>;
-static constexpr auto& op_stki =
-	op_field_impl<FieldAccess::Store, FieldKeySource::Imm, FieldMiss::Die, OP_stki>;
-static constexpr auto& op_ldkm =
-	op_field_impl<FieldAccess::Load, FieldKeySource::Register, FieldMiss::Hole, OP_ldkm>;
-static constexpr auto& op_ldkmi =
-	op_field_impl<FieldAccess::Load, FieldKeySource::Imm, FieldMiss::Hole, OP_ldkmi>;
-static constexpr auto& op_ldkd =
-	op_field_impl<FieldAccess::Load, FieldKeySource::Register, FieldMiss::Default, OP_ldkd>;
-static constexpr auto& op_ldkdi =
-	op_field_impl<FieldAccess::Load, FieldKeySource::Imm, FieldMiss::Default, OP_ldkdi>;
+static constexpr auto& op_ldk = op_field_impl<FieldAccess::Load, field_addr::reg, FieldMiss::Die, OP_ldk>;
+static constexpr auto& op_ldk0 = op_field_impl<FieldAccess::Load, field_addr::key_i0, FieldMiss::Die, OP_ldk0>;
+static constexpr auto& op_ldkd0 = op_field_impl<FieldAccess::Load, field_addr::key_d0, FieldMiss::Die, OP_ldkd0>;
+static constexpr auto& op_ldko0 = op_field_impl<FieldAccess::Load, field_addr::obj_i0, FieldMiss::Die, OP_ldko0>;
+static constexpr auto& op_stk = op_field_impl<FieldAccess::Store, field_addr::reg, FieldMiss::Die, OP_stk>;
+static constexpr auto& op_stkv0 = op_field_impl<FieldAccess::Store, field_addr::val_i0, FieldMiss::Die, OP_stkv0>;
+static constexpr auto& op_stko0 = op_field_impl<FieldAccess::Store, field_addr::obj_i0, FieldMiss::Die, OP_stko0>;
+static constexpr auto& op_ldki = op_field_impl<FieldAccess::Load, field_addr::imm, FieldMiss::Die, OP_ldki>;
+static constexpr auto& op_ldkio0 = op_field_impl<FieldAccess::Load, field_addr::imm_obj_i0, FieldMiss::Die, OP_ldkio0>;
+static constexpr auto& op_stki = op_field_impl<FieldAccess::Store, field_addr::imm, FieldMiss::Die, OP_stki>;
+static constexpr auto& op_stkivd0 = op_field_impl<FieldAccess::Store, field_addr::imm_val_d0, FieldMiss::Die, OP_stkivd0>;
+static constexpr auto& op_ldkm = op_field_impl<FieldAccess::Load, field_addr::reg, FieldMiss::Hole, OP_ldkm>;
+static constexpr auto& op_ldkmi = op_field_impl<FieldAccess::Load, field_addr::imm, FieldMiss::Hole, OP_ldkmi>;
+static constexpr auto& op_ldkd = op_field_impl<FieldAccess::Load, field_addr::reg, FieldMiss::Default, OP_ldkd>;
+static constexpr auto& op_ldkdi = op_field_impl<FieldAccess::Load, field_addr::imm, FieldMiss::Default, OP_ldkdi>;
 
 template <typename Op, int outputs>
 JET_NOINLINE JET_PRESERVE_NONE static void op_iter_coro_slow(VM_OP_PARAMS)
@@ -1816,7 +1816,8 @@ JET_PRESERVE_NONE static void op_mov(VM_OP_PARAMS)
 {
 	OP_mov* op{reinterpret_cast<OP_mov*>(pc)};
 	pc += sizeof(*op);
-	frame_regs[op->dst] = frame_regs[op->src];
+	i0 = frame_regs[op->src];
+	frame_regs[op->dst] = i0;
 	DISPATCH();
 }
 
@@ -1836,7 +1837,8 @@ JET_PRESERVE_NONE static void op_car(VM_OP_PARAMS)
 	pc += sizeof(*operands);
 	Atom value{frame_regs[operands->src]};
 	type_check<jet::Type::Pair>(s, value);
-	frame_regs[operands->dst] = unbox<Cons>(value)->car;
+	i0 = unbox<Cons>(value)->car;
+	frame_regs[operands->dst] = i0;
 	DISPATCH();
 }
 
@@ -1846,7 +1848,8 @@ JET_PRESERVE_NONE static void op_cdr(VM_OP_PARAMS)
 	pc += sizeof(*operands);
 	Atom value{frame_regs[operands->src]};
 	type_check<jet::Type::Pair>(s, value);
-	frame_regs[operands->dst] = unbox<Cons>(value)->cdr;
+	i0 = unbox<Cons>(value)->cdr;
+	frame_regs[operands->dst] = i0;
 	DISPATCH();
 }
 
@@ -1885,7 +1888,8 @@ JET_PRESERVE_NONE static void op_ldi(VM_OP_PARAMS)
 {
 	OP_ldi* op{reinterpret_cast<OP_ldi*>(pc)};
 	pc += sizeof(*op);
-	frame_regs[op->dst] = Atom::from_bits(op->imm);
+	i0 = Atom::from_bits(op->imm);
+	frame_regs[op->dst] = i0;
 	DISPATCH();
 }
 
@@ -1893,7 +1897,8 @@ JET_PRESERVE_NONE static void op_ldc(VM_OP_PARAMS)
 {
 	OP_ldc* op{reinterpret_cast<OP_ldc*>(pc)};
 	pc += sizeof(*op);
-	frame_regs[op->dst] = frame->closure->captures[op->idx];
+	i0 = frame->closure->captures[op->idx];
+	frame_regs[op->dst] = i0;
 	DISPATCH();
 }
 
@@ -1902,7 +1907,8 @@ JET_PRESERVE_NONE static void op_ldcb(VM_OP_PARAMS)
 	OP_ldcb* op{reinterpret_cast<OP_ldcb*>(pc)};
 	pc += sizeof(*op);
 	Slot* slot{unbox<Slot>(frame->closure->captures[op->idx])};
-	frame_regs[op->dst] = slot->value;
+	i0 = slot->value;
+	frame_regs[op->dst] = i0;
 	DISPATCH();
 }
 
@@ -1921,7 +1927,8 @@ JET_PRESERVE_NONE static void op_ldb(VM_OP_PARAMS)
 	OP_ldb* op{reinterpret_cast<OP_ldb*>(pc)};
 	pc += sizeof(*op);
 	Slot* slot{unbox<Slot>(frame_regs[op->idx])};
-	frame_regs[op->dst] = slot->value;
+	i0 = slot->value;
+	frame_regs[op->dst] = i0;
 	DISPATCH();
 }
 
@@ -1967,21 +1974,46 @@ JET_PRESERVE_NONE static void op_clo(VM_OP_PARAMS)
 	DISPATCH();
 }
 
-template <auto Op, typename Instr>
+template <auto Op, typename Instr, bool WriteI0 = false>
 JET_PRESERVE_NONE static void op_binop_rr_impl(VM_OP_PARAMS)
 {
 	auto* op{reinterpret_cast<Instr*>(pc)};
 	pc += sizeof(*op);
-	frame_regs[op->dst] = Op(s, frame_regs[op->a], frame_regs[op->b]);
+	if constexpr (WriteI0)
+	{
+		i0 = Op(s, frame_regs[op->a], frame_regs[op->b]);
+		frame_regs[op->dst] = i0;
+	}
+	else
+	{
+		frame_regs[op->dst] = Op(s, frame_regs[op->a], frame_regs[op->b]);
+	}
 	DISPATCH();
 }
 
 template <auto Op, typename Instr>
+JET_PRESERVE_NONE static void op_binop_ri0_impl(VM_OP_PARAMS)
+{
+	auto* op{reinterpret_cast<Instr*>(pc)};
+	pc += sizeof(*op);
+	frame_regs[op->dst] = Op(s, frame_regs[op->a], i0);
+	DISPATCH();
+}
+
+template <auto Op, typename Instr, bool WriteI0 = false>
 JET_PRESERVE_NONE static void op_binop_ri_impl(VM_OP_PARAMS)
 {
 	auto* op{reinterpret_cast<Instr*>(pc)};
 	pc += sizeof(*op);
-	frame_regs[op->dst] = Op(s, frame_regs[op->a], Atom::from_bits(op->imm));
+	if constexpr (WriteI0)
+	{
+		i0 = Op(s, frame_regs[op->a], Atom::from_bits(op->imm));
+		frame_regs[op->dst] = i0;
+	}
+	else
+	{
+		frame_regs[op->dst] = Op(s, frame_regs[op->a], Atom::from_bits(op->imm));
+	}
 	DISPATCH();
 }
 
@@ -2106,6 +2138,7 @@ JET_PRESERVE_NONE static void op_unboxed_float(VM_OP_PARAMS)
 	struct AddressingMode
 	{
 		bool left_unboxed{};
+		bool left_i0{};
 		bool right_unboxed{};
 		bool imm{};
 		bool store{};
@@ -2119,6 +2152,10 @@ JET_PRESERVE_NONE static void op_unboxed_float(VM_OP_PARAMS)
 				return AddressingMode{};
 			case UnboxedFloatMode::StartImm:
 				return AddressingMode{.imm = true};
+			case UnboxedFloatMode::StartI0:
+				return AddressingMode{.left_i0 = true};
+			case UnboxedFloatMode::StartI0Imm:
+				return AddressingMode{.left_i0 = true, .imm = true};
 			case UnboxedFloatMode::Left:
 				return AddressingMode{.left_unboxed = true};
 			case UnboxedFloatMode::Right:
@@ -2148,7 +2185,7 @@ JET_PRESERVE_NONE static void op_unboxed_float(VM_OP_PARAMS)
 	double right{unboxed_float};
 	if constexpr (is_bitwise)
 	{
-		Atom lhs_atom{check_left ? frame_regs[operands->a] : Atom::from_double(unboxed_float)};
+		Atom lhs_atom{check_left ? (addressing.left_i0 ? i0 : frame_regs[operands->a]) : Atom::from_double(unboxed_float)};
 		Atom rhs_atom{Atom::from_double(0.0)};
 		if constexpr (!prepared_imm)
 		{
@@ -2190,18 +2227,19 @@ JET_PRESERVE_NONE static void op_unboxed_float(VM_OP_PARAMS)
 	}
 	else
 	{
+		Atom lhs_atom{check_left ? (addressing.left_i0 ? i0 : frame_regs[operands->a]) : Atom{}};
 		if constexpr (check_left && check_right)
 		{
 			JET_DIE_UNLESS(
 				&s,
-				is_type<jet::Type::Number>(frame_regs[operands->a])
+				is_type<jet::Type::Number>(lhs_atom)
 					&& is_type<jet::Type::Number>(frame_regs[operands->b]),
 				"{}: expected numbers",
 				unboxed_float_name(op));
 		}
 		else if constexpr (check_left)
 		{
-			unboxed_float_check<op>(s, frame_regs[operands->a]);
+			unboxed_float_check<op>(s, lhs_atom);
 		}
 		else if constexpr (check_right)
 		{
@@ -2210,7 +2248,14 @@ JET_PRESERVE_NONE static void op_unboxed_float(VM_OP_PARAMS)
 
 		if constexpr (!addressing.left_unboxed)
 		{
-			left = load_float_volatile(&frame_regs[operands->a].bits);
+			if constexpr (addressing.left_i0)
+			{
+				left = std::bit_cast<double>(i0.bits);
+			}
+			else
+			{
+				left = load_float_volatile(&frame_regs[operands->a].bits);
+			}
 		}
 		if constexpr (!addressing.right_unboxed && !unboxed_float_unary(op) && !prepared_imm)
 		{
@@ -2249,7 +2294,8 @@ JET_PRESERVE_NONE static void op_unboxed_float(VM_OP_PARAMS)
 		{
 			result = left >= right;
 		}
-		frame_regs[operands->dst] = box(result);
+		i0 = box(result);
+		frame_regs[operands->dst] = i0;
 	}
 	else
 	{
@@ -2366,6 +2412,8 @@ static VmOp prepared_float_immediate_handler(UnboxedFloatMode mode)
 	{
 		case UnboxedFloatMode::StartImm:
 			return op_unboxed_float<op, UnboxedFloatMode::StartImm, imm_prep>;
+		case UnboxedFloatMode::StartI0Imm:
+			return op_unboxed_float<op, UnboxedFloatMode::StartI0Imm, imm_prep>;
 		case UnboxedFloatMode::Imm:
 			return op_unboxed_float<op, UnboxedFloatMode::Imm, imm_prep>;
 		case UnboxedFloatMode::StoreImm:
@@ -2394,6 +2442,10 @@ static VmOp unboxed_float_handler(UnboxedFloatMode mode)
 			return unboxed_float_handler<op, UnboxedFloatMode::Start>();
 		case UnboxedFloatMode::StartImm:
 			return unboxed_float_handler<op, UnboxedFloatMode::StartImm>();
+		case UnboxedFloatMode::StartI0:
+			return unboxed_float_handler<op, UnboxedFloatMode::StartI0>();
+		case UnboxedFloatMode::StartI0Imm:
+			return unboxed_float_handler<op, UnboxedFloatMode::StartI0Imm>();
 		case UnboxedFloatMode::Left:
 			return unboxed_float_handler<op, UnboxedFloatMode::Left>();
 		case UnboxedFloatMode::Right:
@@ -2478,19 +2530,21 @@ static constexpr auto& op_gtf = op_unboxed_float<Opcode::gtf, UnboxedFloatMode::
 static constexpr auto& op_gef = op_unboxed_float<Opcode::gef, UnboxedFloatMode::StoreLeft>;
 
 static constexpr auto& op_add = op_binop_rr_impl<add_atoms<RhsCheck::Dynamic>, OP_add>;
+static constexpr auto& op_add0 = op_binop_ri0_impl<add_atoms<RhsCheck::Dynamic>, OP_add0>;
 static constexpr auto& op_sub = op_binop_rr_impl<sub_atoms<RhsCheck::Dynamic>, OP_sub>;
 static constexpr auto& op_mul = op_binop_rr_impl<mul_atoms<RhsCheck::Dynamic>, OP_mul>;
+static constexpr auto& op_mul0 = op_binop_ri0_impl<mul_atoms<RhsCheck::Dynamic>, OP_mul0>;
 static constexpr auto& op_div = op_binop_rr_impl<div_atoms<RhsCheck::Dynamic>, OP_div>;
 static constexpr auto& op_ash = op_binop_rr_impl<ash_atoms<RhsCheck::Dynamic>, OP_ash>;
 static constexpr auto& op_band = op_binop_rr_impl<band_atoms<RhsCheck::Dynamic>, OP_band>;
 static constexpr auto& op_min = op_binop_rr_impl<min_atoms<RhsCheck::Dynamic>, OP_min>;
 static constexpr auto& op_max = op_binop_rr_impl<max_atoms<RhsCheck::Dynamic>, OP_max>;
-static constexpr auto& op_cmp = op_binop_rr_impl<numeq_atoms<RhsCheck::Dynamic>, OP_cmp>;
-static constexpr auto& op_eq = op_binop_rr_impl<eq_atoms, OP_eq>;
-static constexpr auto& op_lt = op_binop_rr_impl<lt_atoms<RhsCheck::Dynamic>, OP_lt>;
-static constexpr auto& op_le = op_binop_rr_impl<le_atoms<RhsCheck::Dynamic>, OP_le>;
-static constexpr auto& op_gt = op_binop_rr_impl<gt_atoms<RhsCheck::Dynamic>, OP_gt>;
-static constexpr auto& op_ge = op_binop_rr_impl<ge_atoms<RhsCheck::Dynamic>, OP_ge>;
+static constexpr auto& op_cmp = op_binop_rr_impl<numeq_atoms<RhsCheck::Dynamic>, OP_cmp, true>;
+static constexpr auto& op_eq = op_binop_rr_impl<eq_atoms, OP_eq, true>;
+static constexpr auto& op_lt = op_binop_rr_impl<lt_atoms<RhsCheck::Dynamic>, OP_lt, true>;
+static constexpr auto& op_le = op_binop_rr_impl<le_atoms<RhsCheck::Dynamic>, OP_le, true>;
+static constexpr auto& op_gt = op_binop_rr_impl<gt_atoms<RhsCheck::Dynamic>, OP_gt, true>;
+static constexpr auto& op_ge = op_binop_rr_impl<ge_atoms<RhsCheck::Dynamic>, OP_ge, true>;
 static constexpr auto& op_addi = op_binop_ri_impl<add_atoms<RhsCheck::TrustedNumber>, OP_addi>;
 static constexpr auto& op_subi = op_binop_ri_impl<sub_atoms<RhsCheck::TrustedNumber>, OP_subi>;
 static constexpr auto& op_muli = op_binop_ri_impl<mul_atoms<RhsCheck::TrustedNumber>, OP_muli>;
@@ -2499,12 +2553,12 @@ static constexpr auto& op_ashi = op_binop_ri_impl<ash_atoms<RhsCheck::TrustedNum
 static constexpr auto& op_bandi = op_binop_ri_impl<band_atoms<RhsCheck::TrustedNumber>, OP_bandi>;
 static constexpr auto& op_mini = op_binop_ri_impl<min_atoms<RhsCheck::TrustedNumber>, OP_mini>;
 static constexpr auto& op_maxi = op_binop_ri_impl<max_atoms<RhsCheck::TrustedNumber>, OP_maxi>;
-static constexpr auto& op_cmpi = op_binop_ri_impl<numeq_atoms<RhsCheck::TrustedNumber>, OP_cmpi>;
-static constexpr auto& op_eqi = op_binop_ri_impl<eq_atoms, OP_eqi>;
-static constexpr auto& op_lti = op_binop_ri_impl<lt_atoms<RhsCheck::TrustedNumber>, OP_lti>;
-static constexpr auto& op_lei = op_binop_ri_impl<le_atoms<RhsCheck::TrustedNumber>, OP_lei>;
-static constexpr auto& op_gti = op_binop_ri_impl<gt_atoms<RhsCheck::TrustedNumber>, OP_gti>;
-static constexpr auto& op_gei = op_binop_ri_impl<ge_atoms<RhsCheck::TrustedNumber>, OP_gei>;
+static constexpr auto& op_cmpi = op_binop_ri_impl<numeq_atoms<RhsCheck::TrustedNumber>, OP_cmpi, true>;
+static constexpr auto& op_eqi = op_binop_ri_impl<eq_atoms, OP_eqi, true>;
+static constexpr auto& op_lti = op_binop_ri_impl<lt_atoms<RhsCheck::TrustedNumber>, OP_lti, true>;
+static constexpr auto& op_lei = op_binop_ri_impl<le_atoms<RhsCheck::TrustedNumber>, OP_lei, true>;
+static constexpr auto& op_gti = op_binop_ri_impl<gt_atoms<RhsCheck::TrustedNumber>, OP_gti, true>;
+static constexpr auto& op_gei = op_binop_ri_impl<ge_atoms<RhsCheck::TrustedNumber>, OP_gei, true>;
 
 enum class IfMode
 {
@@ -3090,7 +3144,7 @@ JET_REPLICATE(X, cs)
 	pc += OPCODE_SIZE;
 	JET_PROFILE_OP(pc - OPCODE_SIZE);
 	JET_TRACE_STEP(vm, frame, pc, stack_top);
-	handler(vm, frame, pc, stack_top, Atom{}, nullptr, vm.stack_base, vm.stack_base + frame->base, 0.0);
+	handler(vm, frame, pc, stack_top, Atom{}, nullptr, vm.stack_base, vm.stack_base + frame->base, Atom{}, 0.0);
 
 	JET_DIE(&vm, "vm: halt returned to eval");
 }
@@ -3117,7 +3171,7 @@ Atom jet_enter_vm(VmState& vm, Atom proc, Atom* args, size_t n_args)
 
 	Frame& host_frame{vm.frames.push({g_return_to_host_code, nullptr, base, base + n_args})};
 	op_enter_lambda_fast<CallTail::No>(vm, &host_frame, g_return_to_host_code, window + n_args, proc, window,
-																		 vm.stack_base, window, 0.0);
+																		 vm.stack_base, window, Atom{}, 0.0);
 
 	Atom result{vm.stack_base[base]};
 	vm.stack_top = vm.stack_base + base;

@@ -90,6 +90,8 @@ struct Op
 	std::string fuses_target;
 	bool is_if_cmp{false};
 	bool is_call_shaped{false};
+	bool writes_i0_flag{false};
+	bool is_field_op{false};
 	std::optional<size_t> pool_ref_index; // index into fields of the pool-ref operand
 	size_t operand_size{};                // packed size of fields + ic
 	int replica_count{1};   // >1: row expands into name0..name{n-1} sharing one struct
@@ -174,6 +176,18 @@ struct Op
 	Op& call_shaped()
 	{
 		is_call_shaped = true;
+		return *this;
+	}
+
+	Op& writes_i0()
+	{
+		writes_i0_flag = true;
+		return *this;
+	}
+
+	Op& field_op()
+	{
+		is_field_op = true;
 		return *this;
 	}
 
@@ -337,6 +351,8 @@ static void print_info(const Gen& gen)
 	print("\tbool is_if_cmp;\n");
 	print("\tbool is_call_shaped;\n");
 	print("\tbool is_iform;\n");
+	print("\tbool writes_i0;\n");
+	print("\tbool is_field_op;\n");
 	print("\tOpcode i_variant;\n");
 	print("\tstd::optional<Opcode> unboxed_float_opcode;\n");
 	print("\tstd::optional<Opcode> branch_fusion;\n");
@@ -349,11 +365,13 @@ static void print_info(const Gen& gen)
 		                    ? std::to_string(o.operand_size)
 		                    : "sizeof(OP_unboxed_float) - std::is_empty_v<OP_unboxed_float>";
 		print(
-			"\t{{\"{}\", {}, {}, {}, Opcode::{}, {}, {}, {}, UnboxedFloatKind::{}}},\n",
+			"\t{{\"{}\", {}, {}, {}, {}, {}, Opcode::{}, {}, {}, {}, UnboxedFloatKind::{}}},\n",
 			o.name,
 			o.is_if_cmp,
 			o.is_call_shaped,
 			o.is_iform,
+			o.writes_i0_flag,
+			o.is_field_op,
 			o.i_variant,
 			o.unboxed_float_opcode,
 			o.branch_fusion,
@@ -394,47 +412,49 @@ int main(int argc, char* argv[])
 	gen.op("hlt");
 	gen.op("skp").args(u32("size"));
 	gen.op("loc");
-	gen.op("mov").args(u16("dst"), u16("src"));
+	gen.op("mov").writes_i0().args(u16("dst"), u16("src"));
 	gen.op("mov2").args(u16("dst0"), u16("src0"), u16("dst1"), u16("src1"));
-	gen.op("ldi").args(u16("dst"), u64("imm")).pool_ref("imm");
-	gen.op("ldc").args(u16("dst"), u16("idx"));
-	gen.op("ldcb").args(u16("dst"), u16("idx"));
+	gen.op("ldi").writes_i0().args(u16("dst"), u64("imm")).pool_ref("imm");
+	gen.op("ldc").writes_i0().args(u16("dst"), u16("idx"));
+	gen.op("ldcb").writes_i0().args(u16("dst"), u16("idx"));
 	gen.op("stcb").args(u16("idx"), u16("src"));
-	gen.op("ldb").args(u16("dst"), u16("idx"));
+	gen.op("ldb").writes_i0().args(u16("dst"), u16("idx"));
 	gen.op("stb").args(u16("idx"), u16("src"));
 	gen.op("box").args(u16("reg"));
 	gen.op("clo").args(u16("dst"), u64("tmpl"), u16("n_captures")).pool_ref("tmpl");
 
 	gen.op("add").args(u16("dst"), u16("a"), u16("b"));
+	gen.op("add0").args(u16("dst"), u16("a"));
 	gen.op("addi").args(u16("dst"), u16("a"), u64("imm")).i_of("add");
 	gen.op("addf").float_of("add", "Binary");
 	gen.op("sub").args(u16("dst"), u16("a"), u16("b"));
 	gen.op("subi").args(u16("dst"), u16("a"), u64("imm")).i_of("sub");
 	gen.op("subf").float_of("sub", "Binary");
 	gen.op("mul").args(u16("dst"), u16("a"), u16("b"));
+	gen.op("mul0").args(u16("dst"), u16("a"));
 	gen.op("muli").args(u16("dst"), u16("a"), u64("imm")).i_of("mul");
 	gen.op("mulf").float_of("mul", "Binary");
 	gen.op("div").args(u16("dst"), u16("a"), u16("b"));
 	gen.op("divi").args(u16("dst"), u16("a"), u64("imm")).i_of("div");
 	gen.op("divf").float_of("div", "Binary");
 
-	gen.op("cmp").args(u16("dst"), u16("a"), u16("b")).fuses("bcmp");
-	gen.op("cmpi").args(u16("dst"), u16("a"), u64("imm")).i_of("cmp").fuses("bcmpi");
-	gen.op("cmpf").float_of("cmp", "Comparison");
-	gen.op("eq").args(u16("dst"), u16("a"), u16("b")).fuses("beq");
-	gen.op("eqi").args(u16("dst"), u16("a"), u64("imm")).i_of("eq").pool_ref("imm").fuses("beqi");
-	gen.op("lt").args(u16("dst"), u16("a"), u16("b")).fuses("blt");
-	gen.op("lti").args(u16("dst"), u16("a"), u64("imm")).i_of("lt").fuses("blti");
-	gen.op("ltf").float_of("lt", "Comparison");
-	gen.op("le").args(u16("dst"), u16("a"), u16("b")).fuses("ble");
-	gen.op("lei").args(u16("dst"), u16("a"), u64("imm")).i_of("le").fuses("blei");
-	gen.op("lef").float_of("le", "Comparison");
-	gen.op("gt").args(u16("dst"), u16("a"), u16("b")).fuses("bgt");
-	gen.op("gti").args(u16("dst"), u16("a"), u64("imm")).i_of("gt").fuses("bgti");
-	gen.op("gtf").float_of("gt", "Comparison");
-	gen.op("ge").args(u16("dst"), u16("a"), u16("b")).fuses("bge");
-	gen.op("gei").args(u16("dst"), u16("a"), u64("imm")).i_of("ge").fuses("bgei");
-	gen.op("gef").float_of("ge", "Comparison");
+	gen.op("cmp").writes_i0().args(u16("dst"), u16("a"), u16("b")).fuses("bcmp");
+	gen.op("cmpi").writes_i0().args(u16("dst"), u16("a"), u64("imm")).i_of("cmp").fuses("bcmpi");
+	gen.op("cmpf").writes_i0().float_of("cmp", "Comparison");
+	gen.op("eq").writes_i0().args(u16("dst"), u16("a"), u16("b")).fuses("beq");
+	gen.op("eqi").writes_i0().args(u16("dst"), u16("a"), u64("imm")).i_of("eq").pool_ref("imm").fuses("beqi");
+	gen.op("lt").writes_i0().args(u16("dst"), u16("a"), u16("b")).fuses("blt");
+	gen.op("lti").writes_i0().args(u16("dst"), u16("a"), u64("imm")).i_of("lt").fuses("blti");
+	gen.op("ltf").writes_i0().float_of("lt", "Comparison");
+	gen.op("le").writes_i0().args(u16("dst"), u16("a"), u16("b")).fuses("ble");
+	gen.op("lei").writes_i0().args(u16("dst"), u16("a"), u64("imm")).i_of("le").fuses("blei");
+	gen.op("lef").writes_i0().float_of("le", "Comparison");
+	gen.op("gt").writes_i0().args(u16("dst"), u16("a"), u16("b")).fuses("bgt");
+	gen.op("gti").writes_i0().args(u16("dst"), u16("a"), u64("imm")).i_of("gt").fuses("bgti");
+	gen.op("gtf").writes_i0().float_of("gt", "Comparison");
+	gen.op("ge").writes_i0().args(u16("dst"), u16("a"), u16("b")).fuses("bge");
+	gen.op("gei").writes_i0().args(u16("dst"), u16("a"), u64("imm")).i_of("ge").fuses("bgei");
+	gen.op("gef").writes_i0().float_of("ge", "Comparison");
 
 	gen.op("bn").args(u16("src"), u32("size"));
 	gen.op("bcmp").if_cmp().args(u16("a"), u16("b"), u32("size"));
@@ -482,21 +502,35 @@ int main(int argc, char* argv[])
 		.args(u16("w"), u16("upvalue_idx"), u16("nargs"))
 		.ic(u16("ic_n_locals"), u32("ic_epoch"), u64("ic_slot"), u64("ic_atom"), u64("ic_code"), u64("ic_version"))
 		.replicas(4);
-	gen.op("ldk").args(u16("dst"), u16("obj"), u16("key"))
+	gen.op("ldk").field_op().writes_i0().args(u16("dst"), u16("obj"), u16("key"))
 		.ic(u64("dispatch_key"), u64("cached_index"), u64("cached_key"));
-	gen.op("ldkm").args(u16("dst"), u16("obj"), u16("key"))
+	gen.op("ldk0").field_op().writes_i0().args(u16("dst"), u16("obj"))
 		.ic(u64("dispatch_key"), u64("cached_index"), u64("cached_key"));
-	gen.op("ldki").args(u16("dst"), u16("obj"), u64("key")).i_of("ldk").pool_ref("key")
+	gen.op("ldkd0").field_op().writes_i0().args(u16("dst"), u16("obj"))
 		.ic(u64("dispatch_key"), u64("cached_index"), u64("cached_key"));
-	gen.op("ldkmi").args(u16("dst"), u16("obj"), u64("key")).i_of("ldkm").pool_ref("key")
+	gen.op("ldko0").field_op().writes_i0().args(u16("dst"), u16("key"))
 		.ic(u64("dispatch_key"), u64("cached_index"), u64("cached_key"));
-	gen.op("stk").args(u16("obj"), u16("key"), u16("val"))
+	gen.op("ldkm").field_op().writes_i0().args(u16("dst"), u16("obj"), u16("key"))
 		.ic(u64("dispatch_key"), u64("cached_index"), u64("cached_key"));
-	gen.op("stki").args(u16("obj"), u64("key"), u16("val")).i_of("stk").pool_ref("key")
+	gen.op("ldki").field_op().writes_i0().args(u16("dst"), u16("obj"), u64("key")).i_of("ldk").pool_ref("key")
 		.ic(u64("dispatch_key"), u64("cached_index"), u64("cached_key"));
-	gen.op("ldkd").args(u16("dst"), u16("obj"), u16("key"), u16("dfl"))
+	gen.op("ldkio0").field_op().writes_i0().args(u16("dst"), u64("key")).pool_ref("key")
 		.ic(u64("dispatch_key"), u64("cached_index"), u64("cached_key"));
-	gen.op("ldkdi").args(u16("dst"), u16("obj"), u64("key"), u16("dfl")).i_of("ldkd").pool_ref("key")
+	gen.op("ldkmi").field_op().writes_i0().args(u16("dst"), u16("obj"), u64("key")).i_of("ldkm").pool_ref("key")
+		.ic(u64("dispatch_key"), u64("cached_index"), u64("cached_key"));
+	gen.op("stk").field_op().args(u16("obj"), u16("key"), u16("val"))
+		.ic(u64("dispatch_key"), u64("cached_index"), u64("cached_key"));
+	gen.op("stkv0").field_op().args(u16("obj"), u16("key"))
+		.ic(u64("dispatch_key"), u64("cached_index"), u64("cached_key"));
+	gen.op("stko0").field_op().args(u16("key"), u16("val"))
+		.ic(u64("dispatch_key"), u64("cached_index"), u64("cached_key"));
+	gen.op("stki").field_op().args(u16("obj"), u64("key"), u16("val")).i_of("stk").pool_ref("key")
+		.ic(u64("dispatch_key"), u64("cached_index"), u64("cached_key"));
+	gen.op("stkivd0").field_op().args(u16("obj"), u64("key")).pool_ref("key")
+		.ic(u64("dispatch_key"), u64("cached_index"), u64("cached_key"));
+	gen.op("ldkd").field_op().writes_i0().args(u16("dst"), u16("obj"), u16("key"), u16("dfl"))
+		.ic(u64("dispatch_key"), u64("cached_index"), u64("cached_key"));
+	gen.op("ldkdi").field_op().writes_i0().args(u16("dst"), u16("obj"), u64("key"), u16("dfl")).i_of("ldkd").pool_ref("key")
 		.ic(u64("dispatch_key"), u64("cached_index"), u64("cached_key"));
 
 	gen.op("rst").call_shaped().args(u16("w"));
@@ -534,8 +568,8 @@ int main(int argc, char* argv[])
 	gen.op("bandi").args(u16("dst"), u16("a"), u64("imm")).i_of("band");
 	gen.op("bandf").float_of("band", "Binary");
 
-	gen.op("car").args(u16("dst"), u16("src"));
-	gen.op("cdr").args(u16("dst"), u16("src"));
+	gen.op("car").writes_i0().args(u16("dst"), u16("src"));
+	gen.op("cdr").writes_i0().args(u16("dst"), u16("src"));
 
 	gen.expand_replicas();
 	gen.fixup();

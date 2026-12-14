@@ -1786,13 +1786,13 @@ static Atom load_tuple_field(Struct* instance, uint64_t index)
 	return static_cast<Tuple*>(instance)->elements[index];
 }
 
-template <FieldAccess access, FieldKeySource key_source, typename Instr>
+template <FieldAccess access, FieldAddr addr, typename Instr>
 JET_NOINLINE JET_PRESERVE_NONE static void die_scheme_field(VM_OP_PARAMS)
 {
 	Instr* op{reinterpret_cast<Instr*>(pc)};
-	Atom key{field_key<key_source>(s, op, frame_regs)};
+	Atom key{field_key<addr>(op, frame_regs, i0, unboxed_float)};
 	JET_DIE_UNLESS(&s, is_type<jet::Type::Symbol>(key), "struct field access requires a symbol key");
-	die_struct_no_field(s, unbox<Struct>(frame_regs[op->obj])->type, unbox<Symbol>(key));
+	die_struct_no_field(s, unbox<Struct>(field_obj<addr>(op, frame_regs, i0))->type, unbox<Symbol>(key));
 }
 
 template <typename Instr>
@@ -1830,28 +1830,31 @@ struct SchemeStructAccess
 {
 	static constexpr bool is_struct = true;
 	static constexpr bool caches_keys = true;
+	static constexpr bool is_mutable = true;
 
-	template <FieldKeySource key_source, typename Op>
-	JET_ALWAYS_INLINE static bool load_fast(VmState& vm, Op* op, Atom* frame_regs)
+	template <FieldAddr addr, typename Op>
+	JET_ALWAYS_INLINE static bool load_fast(VmState&, Op* op, Atom* frame_regs, Atom& i0, double unboxed_float)
 	{
-		if (!scheme_field_matches<key_source>(field_key<key_source>(vm, op, frame_regs), *op)) [[unlikely]]
+		if (!scheme_field_matches<addr.key>(field_key<addr>(op, frame_regs, i0, unboxed_float), *op)) [[unlikely]]
 		{
 			return false;
 		}
-		frame_regs[op->dst] = load_scheme_field(unbox<Struct>(frame_regs[op->obj]), op->cached_index);
+		i0 = load_scheme_field(unbox<Struct>(field_obj<addr>(op, frame_regs, i0)), op->cached_index);
+		frame_regs[op->dst] = i0;
 		return true;
 	}
 
-	template <FieldKeySource key_source, typename Instr>
+	template <FieldAddr addr, typename Instr>
 	JET_NOINLINE JET_PRESERVE_NONE static void op_load_slow(VM_OP_PARAMS)
 	{
 		Instr* op{reinterpret_cast<Instr*>(pc)};
-		Struct* instance{unbox<Struct>(frame_regs[op->obj])};
-		if (!cache_field_index(instance, field_key<key_source>(s, op, frame_regs), *op)) [[unlikely]]
+		Struct* instance{unbox<Struct>(field_obj<addr>(op, frame_regs, i0))};
+		if (!cache_field_index(instance, field_key<addr>(op, frame_regs, i0, unboxed_float), *op)) [[unlikely]]
 		{
-			JET_MUSTTAIL return die_scheme_field<FieldAccess::Load, key_source, Instr>(VM_OP_ARGS);
+			JET_MUSTTAIL return die_scheme_field<FieldAccess::Load, addr, Instr>(VM_OP_ARGS);
 		}
-		frame_regs[op->dst] = load_scheme_field(instance, op->cached_index);
+		i0 = load_scheme_field(instance, op->cached_index);
+		frame_regs[op->dst] = i0;
 		pc += sizeof(*op);
 		DISPATCH();
 	}
@@ -1864,15 +1867,16 @@ struct SchemeStructAccess
 		return index < 0 ? hole() : load_scheme_field(instance, static_cast<uint64_t>(index));
 	}
 
-	template <FieldKeySource key_source, FieldMiss miss, typename Instr>
+	template <FieldAddr addr, FieldMiss miss, typename Instr>
 	JET_NOINLINE JET_PRESERVE_NONE static void op_load_miss(VM_OP_PARAMS)
 	{
 		Instr* op{reinterpret_cast<Instr*>(pc)};
 		Struct* instance{unbox<Struct>(frame_regs[op->obj])};
-		Atom key{field_key<key_source>(s, op, frame_regs)};
+		Atom key{field_key<addr>(op, frame_regs, i0, unboxed_float)};
 		if (cache_field_index(instance, key, *op)) [[likely]]
 		{
-			frame_regs[op->dst] = load_scheme_field(instance, op->cached_index);
+			i0 = load_scheme_field(instance, op->cached_index);
+			frame_regs[op->dst] = i0;
 		}
 		else
 		{
@@ -1880,33 +1884,35 @@ struct SchemeStructAccess
 				&s,
 				is_type<jet::Type::Symbol>(key),
 				"struct field access requires a symbol key");
-			frame_regs[op->dst] = field_miss_value<miss>(op, frame_regs);
+			i0 = field_miss_value<miss>(op, frame_regs);
+			frame_regs[op->dst] = i0;
 		}
 		pc += sizeof(*op);
 		DISPATCH();
 	}
 
-	template <FieldKeySource key_source, typename Instr>
-	JET_ALWAYS_INLINE static bool store_fast(VmState& vm, Instr* op, Atom* frame_regs)
+	template <FieldAddr addr, typename Instr>
+	JET_ALWAYS_INLINE static bool store_fast(VmState&, Instr* op, Atom* frame_regs, Atom i0, double unboxed_float)
 	{
-		if (!scheme_field_matches<key_source>(field_key<key_source>(vm, op, frame_regs), *op)) [[unlikely]]
+		if (!scheme_field_matches<addr.key>(field_key<addr>(op, frame_regs, i0, unboxed_float), *op)) [[unlikely]]
 		{
 			return false;
 		}
-		store_scheme_field(unbox<Struct>(frame_regs[op->obj]), op->cached_index, frame_regs[op->val]);
+		store_scheme_field(unbox<Struct>(field_obj<addr>(op, frame_regs, i0)), op->cached_index,
+		                   field_val<addr>(op, frame_regs, i0, unboxed_float));
 		return true;
 	}
 
-	template <FieldKeySource key_source, typename Instr>
+	template <FieldAddr addr, typename Instr>
 	JET_NOINLINE JET_PRESERVE_NONE static void op_store_slow(VM_OP_PARAMS)
 	{
 		Instr* op{reinterpret_cast<Instr*>(pc)};
-		Struct* instance{unbox<Struct>(frame_regs[op->obj])};
-		if (!cache_field_index(instance, field_key<key_source>(s, op, frame_regs), *op)) [[unlikely]]
+		Struct* instance{unbox<Struct>(field_obj<addr>(op, frame_regs, i0))};
+		if (!cache_field_index(instance, field_key<addr>(op, frame_regs, i0, unboxed_float), *op)) [[unlikely]]
 		{
-			JET_MUSTTAIL return die_scheme_field<FieldAccess::Store, key_source, Instr>(VM_OP_ARGS);
+			JET_MUSTTAIL return die_scheme_field<FieldAccess::Store, addr, Instr>(VM_OP_ARGS);
 		}
-		store_scheme_field(instance, op->cached_index, frame_regs[op->val]);
+		store_scheme_field(instance, op->cached_index, field_val<addr>(op, frame_regs, i0, unboxed_float));
 		pc += sizeof(*op);
 		DISPATCH();
 	}
@@ -1916,6 +1922,7 @@ struct TupleAccess
 {
 	static constexpr bool is_struct = true;
 	static constexpr bool caches_keys = false;
+	static constexpr bool is_mutable = false;
 
 	static Atom load_or_hole(VmState& vm, Atom object, Atom key)
 	{
@@ -1924,34 +1931,28 @@ struct TupleAccess
 		return index < tuple->size ? tuple->elements[index] : hole();
 	}
 
-	template <FieldKeySource key_source, typename Op>
-	JET_ALWAYS_INLINE static bool load_fast(VmState& vm, Op* op, Atom* frame_regs)
+	template <FieldAddr addr, typename Op>
+	JET_ALWAYS_INLINE static bool load_fast(VmState&, Op* op, Atom* frame_regs, Atom& i0, double unboxed_float)
 	{
-		Tuple* tuple{static_cast<Tuple*>(unbox<Struct>(frame_regs[op->obj]))};
+		Tuple* tuple{static_cast<Tuple*>(unbox<Struct>(field_obj<addr>(op, frame_regs, i0)))};
 		size_t index;
-		Atom key{field_key<key_source>(vm, op, frame_regs)};
-		if (!index_of_key<key_source>(tuple->size, key, *op, index)) [[unlikely]]
+		if (!index_of_field<addr>(tuple->size, op, frame_regs, i0, unboxed_float, index)) [[unlikely]]
 		{
 			return false;
 		}
-		frame_regs[op->dst] = tuple->elements[index];
+		i0 = tuple->elements[index];
+		frame_regs[op->dst] = i0;
 		return true;
 	}
 
-	template <FieldKeySource key_source, typename Instr>
+	template <FieldAddr addr, typename Instr>
 	JET_NOINLINE JET_PRESERVE_NONE static void op_load_slow(VM_OP_PARAMS)
 	{
 		Instr* op{reinterpret_cast<Instr*>(pc)};
-		die_field_index<FieldAccess::Load>(s, field_key<key_source>(s, op, frame_regs));
+		die_field_index<FieldAccess::Load>(s, field_key<addr>(op, frame_regs, i0, unboxed_float));
 	}
 
-	template <FieldKeySource key_source, typename Instr>
-	JET_ALWAYS_INLINE static bool store_fast(VmState& vm, Instr*, Atom*)
-	{
-		return false;
-	}
-
-	template <FieldKeySource key_source, typename Instr>
+	template <FieldAddr addr, typename Instr>
 	JET_NOINLINE JET_PRESERVE_NONE static void op_store_slow(VM_OP_PARAMS)
 	{
 		JET_DIE(&s, "setf!: tuple is immutable");
@@ -2467,44 +2468,47 @@ struct HashSetAccess
 {
 	static constexpr bool is_struct = true;
 	static constexpr bool caches_keys = false;
+	static constexpr bool is_mutable = true;
 
 	static Atom load_or_hole(VmState& vm, Atom object, Atom key)
 	{
 		return hashset_lookup(vm, unbox<Struct>(object), key);
 	}
 
-	template <FieldKeySource key_source, typename Op>
-	JET_ALWAYS_INLINE static bool load_fast(VmState& vm, Op* op, Atom* frame_regs)
+	template <FieldAddr addr, typename Op>
+	JET_ALWAYS_INLINE static bool load_fast(VmState&, Op* op, Atom* frame_regs, Atom& i0, double unboxed_float)
 	{
-		HashSet* set{static_cast<HashSet*>(unbox<Struct>(frame_regs[op->obj]))};
-		FastFind found{hashset_find_fast(set, field_key<key_source>(vm, op, frame_regs))};
+		HashSet* set{static_cast<HashSet*>(unbox<Struct>(field_obj<addr>(op, frame_regs, i0)))};
+		FastFind found{hashset_find_fast(set, field_key<addr>(op, frame_regs, i0, unboxed_float))};
 		if (found == FastFind::Unsupported) [[unlikely]]
 		{
 			return false;
 		}
-		frame_regs[op->dst] = box(found == FastFind::Found);
+		i0 = box(found == FastFind::Found);
+		frame_regs[op->dst] = i0;
 		return true;
 	}
 
-	template <FieldKeySource key_source, typename Instr>
+	template <FieldAddr addr, typename Instr>
 	JET_NOINLINE JET_PRESERVE_NONE static void op_load_slow(VM_OP_PARAMS)
 	{
 		Instr* op{reinterpret_cast<Instr*>(pc)};
-		HashSet* set{static_cast<HashSet*>(unbox<Struct>(frame_regs[op->obj]))};
-		frame_regs[op->dst] = hashset_lookup(s, set, field_key<key_source>(s, op, frame_regs));
+		HashSet* set{static_cast<HashSet*>(unbox<Struct>(field_obj<addr>(op, frame_regs, i0)))};
+		i0 = hashset_lookup(s, set, field_key<addr>(op, frame_regs, i0, unboxed_float));
+		frame_regs[op->dst] = i0;
 		pc += sizeof(*op);
 		DISPATCH();
 	}
 
-	template <FieldKeySource key_source, typename Instr>
-	JET_ALWAYS_INLINE static bool store_fast(VmState& vm, Instr* op, Atom* frame_regs)
+	template <FieldAddr addr, typename Instr>
+	JET_ALWAYS_INLINE static bool store_fast(VmState& vm, Instr* op, Atom* frame_regs, Atom i0, double unboxed_float)
 	{
-		if (frame_regs[op->val].bits != box(true).bits) [[unlikely]]
+		if (field_val<addr>(op, frame_regs, i0, unboxed_float).bits != box(true).bits) [[unlikely]]
 		{
 			return false;
 		}
-		HashSet* set{static_cast<HashSet*>(unbox<Struct>(frame_regs[op->obj]))};
-		std::optional<FastKey> fast_key{make_fast_key(field_key<key_source>(vm, op, frame_regs))};
+		HashSet* set{static_cast<HashSet*>(unbox<Struct>(field_obj<addr>(op, frame_regs, i0)))};
+		std::optional<FastKey> fast_key{make_fast_key(field_key<addr>(op, frame_regs, i0, unboxed_float))};
 		if (!fast_key) [[unlikely]]
 		{
 			return false;
@@ -2513,12 +2517,13 @@ struct HashSetAccess
 		return true;
 	}
 
-	template <FieldKeySource key_source, typename Instr>
+	template <FieldAddr addr, typename Instr>
 	JET_NOINLINE JET_PRESERVE_NONE static void op_store_slow(VM_OP_PARAMS)
 	{
 		Instr* op{reinterpret_cast<Instr*>(pc)};
-		HashSet* set{static_cast<HashSet*>(unbox<Struct>(frame_regs[op->obj]))};
-		hashset_insert(s, set, field_key<key_source>(s, op, frame_regs), frame_regs[op->val]);
+		HashSet* set{static_cast<HashSet*>(unbox<Struct>(field_obj<addr>(op, frame_regs, i0)))};
+		hashset_insert(s, set, field_key<addr>(op, frame_regs, i0, unboxed_float),
+		               field_val<addr>(op, frame_regs, i0, unboxed_float));
 		pc += sizeof(*op);
 		DISPATCH();
 	}
@@ -2528,56 +2533,60 @@ struct HashMapAccess
 {
 	static constexpr bool is_struct = true;
 	static constexpr bool caches_keys = false;
+	static constexpr bool is_mutable = true;
 
 	static Atom load_or_hole(VmState& vm, Atom object, Atom key)
 	{
 		return hashmap_try_lookup(vm, unbox<Struct>(object), key);
 	}
 
-	template <FieldKeySource key_source, typename Op>
-	JET_ALWAYS_INLINE static bool load_fast(VmState& vm, Op* op, Atom* frame_regs)
+	template <FieldAddr addr, typename Op>
+	JET_ALWAYS_INLINE static bool load_fast(VmState&, Op* op, Atom* frame_regs, Atom& i0, double unboxed_float)
 	{
-		HashMap* map{static_cast<HashMap*>(unbox<Struct>(frame_regs[op->obj]))};
+		HashMap* map{static_cast<HashMap*>(unbox<Struct>(field_obj<addr>(op, frame_regs, i0)))};
 		size_t position;
-		if (hashmap_find_fast(map, field_key<key_source>(vm, op, frame_regs), position) != FastFind::Found)
+		if (hashmap_find_fast(map, field_key<addr>(op, frame_regs, i0, unboxed_float), position) != FastFind::Found)
 		[[unlikely]]
 		{
 			return false;
 		}
-		frame_regs[op->dst] = map->entry(position).value;
+		i0 = map->entry(position).value;
+		frame_regs[op->dst] = i0;
 		return true;
 	}
 
-	template <FieldKeySource key_source, typename Instr>
+	template <FieldAddr addr, typename Instr>
 	JET_NOINLINE JET_PRESERVE_NONE static void op_load_slow(VM_OP_PARAMS)
 	{
 		Instr* op{reinterpret_cast<Instr*>(pc)};
-		HashMap* map{static_cast<HashMap*>(unbox<Struct>(frame_regs[op->obj]))};
-		frame_regs[op->dst] = hashmap_lookup(s, map, field_key<key_source>(s, op, frame_regs));
+		HashMap* map{static_cast<HashMap*>(unbox<Struct>(field_obj<addr>(op, frame_regs, i0)))};
+		i0 = hashmap_lookup(s, map, field_key<addr>(op, frame_regs, i0, unboxed_float));
+		frame_regs[op->dst] = i0;
 		pc += sizeof(*op);
 		DISPATCH();
 	}
 
-	template <FieldKeySource key_source, typename Instr>
-	JET_ALWAYS_INLINE static bool store_fast(VmState& vm, Instr* op, Atom* frame_regs)
+	template <FieldAddr addr, typename Instr>
+	JET_ALWAYS_INLINE static bool store_fast(VmState&, Instr* op, Atom* frame_regs, Atom i0, double unboxed_float)
 	{
-		HashMap* map{static_cast<HashMap*>(unbox<Struct>(frame_regs[op->obj]))};
+		HashMap* map{static_cast<HashMap*>(unbox<Struct>(field_obj<addr>(op, frame_regs, i0)))};
 		size_t position;
-		if (hashmap_find_fast(map, field_key<key_source>(vm, op, frame_regs), position) != FastFind::Found)
+		if (hashmap_find_fast(map, field_key<addr>(op, frame_regs, i0, unboxed_float), position) != FastFind::Found)
 		[[unlikely]]
 		{
 			return false;
 		}
-		map->entry(position).value = frame_regs[op->val];
+		map->entry(position).value = field_val<addr>(op, frame_regs, i0, unboxed_float);
 		return true;
 	}
 
-	template <FieldKeySource key_source, typename Instr>
+	template <FieldAddr addr, typename Instr>
 	JET_NOINLINE JET_PRESERVE_NONE static void op_store_slow(VM_OP_PARAMS)
 	{
 		Instr* op{reinterpret_cast<Instr*>(pc)};
-		HashMap* map{static_cast<HashMap*>(unbox<Struct>(frame_regs[op->obj]))};
-		hashmap_insert(s, map, field_key<key_source>(s, op, frame_regs), frame_regs[op->val]);
+		HashMap* map{static_cast<HashMap*>(unbox<Struct>(field_obj<addr>(op, frame_regs, i0)))};
+		hashmap_insert(s, map, field_key<addr>(op, frame_regs, i0, unboxed_float),
+		               field_val<addr>(op, frame_regs, i0, unboxed_float));
 		pc += sizeof(*op);
 		DISPATCH();
 	}

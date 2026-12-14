@@ -665,6 +665,7 @@ struct VmState
 	Atom* args,                                                   \
 	Atom* stack_base,                                             \
 	Atom* frame_regs,                                             \
+	Atom i0,                                                      \
 	double unboxed_float
 using VmOp = void (*)(VM_OP_PARAMS) JET_PRESERVE_NONE;
 
@@ -678,16 +679,23 @@ JET_ALWAYS_INLINE inline VmOp decode_op(const Code* code)
 	return op;
 }
 
-#define VM_OP_ARGS s, frame, pc, stack_top, callee, args, stack_base, frame_regs, unboxed_float
+#define VM_OP_ARGS s, frame, pc, stack_top, callee, args, stack_base, frame_regs, i0, unboxed_float
 
 void collect(VmState& vm);
 
 struct ObjShape
 {
 	VmOp ldf_handler;
+	VmOp ldf_k0_handler;
+	VmOp ldf_kd0_handler;
+	VmOp ldf_o0_handler;
 	VmOp stf_handler;
+	VmOp stf_v0_handler;
+	VmOp stf_o0_handler;
 	VmOp ldfk_handler;
+	VmOp ldfk_o0_handler;
 	VmOp stfk_handler;
+	VmOp stfk_vd0_handler;
 	VmOp ldfh_handler;
 	VmOp ldfkh_handler;
 	VmOp ldfo_handler;

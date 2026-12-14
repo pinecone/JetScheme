@@ -17,6 +17,8 @@ enum class UnboxedFloatMode : uint8_t
 {
 	Start,
 	StartImm,
+	StartI0,
+	StartI0Imm,
 	Left,
 	Right,
 	Imm,
@@ -88,9 +90,11 @@ constexpr bool unboxed_float_valid(Opcode opcode, UnboxedFloatMode mode)
 	switch (mode)
 	{
 		case UnboxedFloatMode::Start:
+		case UnboxedFloatMode::StartI0:
 		case UnboxedFloatMode::Left:
 			return kind != UnboxedFloatKind::Comparison;
 		case UnboxedFloatMode::StartImm:
+		case UnboxedFloatMode::StartI0Imm:
 		case UnboxedFloatMode::Right:
 		case UnboxedFloatMode::Imm:
 			return kind == UnboxedFloatKind::Binary;
