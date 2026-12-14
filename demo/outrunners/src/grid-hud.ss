@@ -235,7 +235,7 @@
                     (grid-text-batch (ref roms 'data) 176 48 144
                                      (grid-split-codes (ref goal 'centiseconds))))
               '())
-          (grid-time-batches! hud roms (quotient (ref race 'remaining) 30))
+          (if no-time-limit? '() (grid-time-batches! hud roms (quotient (ref race 'remaining) 30)))
           (list (grid-lap-batch! (ref hud 'split) (ref roms 'data) (ref race 'elapsed) (ref goal 'centiseconds))
                 (single 414 45 74 0 224 22)
                 (grid-stage-text roms stage)

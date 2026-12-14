@@ -6,8 +6,11 @@
 (define (next-grid-elapsed race)
   (modulo (+ (ref race 'elapsed) 34) 4294967296))
 
+(define no-time-limit? #f)
+
 (define (advance-grid-race race)
-  (GridRace (max 0 (- (ref race 'remaining) 1)) (next-grid-elapsed race) (ref race 'crossing)))
+  (GridRace (if no-time-limit? (ref race 'remaining) (max 0 (- (ref race 'remaining) 1)))
+            (next-grid-elapsed race) (ref race 'crossing)))
 
 ;; 0x6ca -> 0xeab3 copies outgoing record, race clock, and fork
 ;; handshake bytes into received once at the start of each 30 Hz walk.

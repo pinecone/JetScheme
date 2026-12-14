@@ -2,6 +2,29 @@
 set -eu
 
 directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+time_flag=
+for arg in "$@"; do
+  case $arg in
+    --no-time-limit) time_flag="no" ;;
+    --time-limit) time_flag="yes" ;;
+  esac
+done
+# Rebuild positional args without time-limit flags
+pos_count=0
+for arg in "$@"; do
+  if [ "$arg" != "--no-time-limit" ] && [ "$arg" != "--time-limit" ]; then
+    if [ "$pos_count" -eq 0 ]; then
+      set -- "$arg"
+    else
+      set -- "$@" "$arg"
+    fi
+    pos_count=$((pos_count + 1))
+  fi
+done
+if [ "$pos_count" -eq 0 ]; then
+  set --
+fi
+
 if [ "$#" -ge 2 ] && [ -f "$1" ]; then
   japan=$1
   world=$2
@@ -10,7 +33,7 @@ elif [ -n "${OUTRUNNERS_JP:-}" ] && [ -n "${OUTRUNNERS_WORLD:-}" ]; then
   japan=$OUTRUNNERS_JP
   world=$OUTRUNNERS_WORLD
 else
-  echo "usage: $0 <orunnersj.zip> <orunners.zip> [mode]" >&2
+  echo "usage: $0 <orunnersj.zip> <orunners.zip> [none|crt|wide|once|headless] [--no-time-limit|--time-limit]" >&2
   echo "   or set OUTRUNNERS_JP and OUTRUNNERS_WORLD" >&2
   exit 2
 fi
@@ -19,6 +42,9 @@ if [ "$#" -eq 0 ]; then
 fi
 case $1 in
   none|crt|wide)
+    if [ -z "$time_flag" ]; then
+      time_flag="no"
+    fi
     saves=${XDG_DATA_HOME:-$HOME/.local/share}/jetscheme/outrunners
     if mkdir -p "$saves" && [ -w "$saves" ]; then
       set -- "$1" "$saves/records"
@@ -26,4 +52,7 @@ case $1 in
       echo 'OutRunners: cannot save records; using memory only' >&2
     fi ;;
 esac
+if [ "$time_flag" = "no" ]; then
+  set -- "$@" --no-time-limit
+fi
 exec "${JET:-$directory/../../build/jet}" run "$directory/src/outrunners.ss" "$japan" "$world" "$@"
