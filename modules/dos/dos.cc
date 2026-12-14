@@ -6,6 +6,7 @@
 
 #define SOKOL_GLCORE
 #include "audio.h"
+#include "crt.h"
 #include "input.h"
 #include "sokol/sokol_app.h"
 #include "sokol/sokol_gfx.h"
@@ -56,21 +57,14 @@ void main() {
 }
 )"};
 
-	// Adapted from Timothy Lottes's public-domain CRT shader.
+	// Adapted from Timothy Lottes's public-domain CRT shader (31 kHz VGA).
 	constexpr char CRT_FRAGMENT_SOURCE[]{
 		R"(
-#ifdef ARCADE
-const float HARD_PIXEL = -2.4;
-const float BLOOM_AMOUNT = 0.18;
-const float MASK_DARK = 0.78;
-const float MASK_LIGHT = 1.22;
-#else
 const float HARD_SCAN = -8.0;
 const float HARD_PIXEL = -3.0;
 const float BLOOM_AMOUNT = 0.15;
 const float MASK_DARK = 0.5;
 const float MASK_LIGHT = 1.5;
-#endif
 const float HARD_BLOOM_PIXEL = -1.5;
 const float HARD_BLOOM_SCAN = -2.0;
 const vec2 WARP = vec2(0.00375, 0.005);
@@ -144,11 +138,7 @@ void main() {
     return;
   }
 
-#ifdef ARCADE
-  int repeat = 1;
-#else
   int repeat = size.y <= 240.0 ? 2 : 1;
-#endif
   vec2 position = sample_uv * size * vec2(1.0, float(repeat));
   ivec2 center = ivec2(floor(position));
   vec2 distance = vec2(0.5) - fract(position);
@@ -160,13 +150,7 @@ void main() {
     if (abs(row) <= 1) {
       int radius = row == 0 ? 2 : 1;
       vec3 row_color = horizontal(row_position, distance.x, radius, HARD_PIXEL, repeat);
-#ifdef ARCADE
-      float brightness = dot(row_color, vec3(0.2126, 0.7152, 0.0722));
-      float hardness = mix(-9.0, -5.0, sqrt(brightness));
-      light += row_color * gaussian(row_distance, hardness);
-#else
       light += row_color * gaussian(row_distance, HARD_SCAN);
-#endif
     }
     bool outer = abs(row) == 2;
     vec3 row_glow = horizontal(row_position, distance.x, outer ? 2 : 3,
@@ -200,6 +184,7 @@ void main() {
 		sg_pipeline indexed_pipeline{};
 		sg_pipeline rgba_pipeline{};
 		sg_buffer quad{};
+		dos::ArcadeCrt arcade_crt;
 		ScreenEmulation screen_emulation{ScreenEmulation::None};
 		bool ready{};
 		bool palette_dirty{};
@@ -361,52 +346,55 @@ void main() {
 		quad.data.size = sizeof(corners);
 		video.quad = sg_make_buffer(&quad);
 
-		auto&& make_pipeline = [](bool indexed)
+		if (video.screen_emulation == ScreenEmulation::Arcade)
 		{
-			std::string fragment_source{"#version 410\n"};
-			if (!indexed)
+			video.arcade_crt.init(video.width, video.height);
+		}
+		else
+		{
+			auto&& make_pipeline = [](bool indexed)
 			{
-				fragment_source += "#define DIRECT_COLOR\n";
-			}
-			if (video.screen_emulation == ScreenEmulation::Arcade)
-			{
-				fragment_source += "#define ARCADE\n";
-			}
-			fragment_source += "#define PIXEL_HEIGHT " + std::to_string(video.pixel_height()) + "\n";
-			fragment_source += FRAGMENT_INPUTS;
-			fragment_source += video.screen_emulation == ScreenEmulation::None ? PLAIN_FRAGMENT_SOURCE : CRT_FRAGMENT_SOURCE;
+				std::string fragment_source{"#version 410\n"};
+				if (!indexed)
+				{
+					fragment_source += "#define DIRECT_COLOR\n";
+				}
+				fragment_source += "#define PIXEL_HEIGHT " + std::to_string(video.pixel_height()) + "\n";
+				fragment_source += FRAGMENT_INPUTS;
+				fragment_source += video.screen_emulation == ScreenEmulation::None ? PLAIN_FRAGMENT_SOURCE : CRT_FRAGMENT_SOURCE;
 
-			sg_shader_desc shader{};
-			shader.vertex_func.source = VERTEX_SOURCE;
-			shader.fragment_func.source = fragment_source.c_str();
-			shader.attrs[0].base_type = SG_SHADERATTRBASETYPE_FLOAT;
-			shader.attrs[0].glsl_name = "pos";
-			shader.samplers[0].stage = SG_SHADERSTAGE_FRAGMENT;
-			shader.samplers[0].sampler_type = SG_SAMPLERTYPE_FILTERING;
-			for (size_t slot{0}; slot < (indexed ? 2u : 1u); slot++)
-			{
-				shader.views[slot].texture.stage = SG_SHADERSTAGE_FRAGMENT;
-				shader.views[slot].texture.image_type = SG_IMAGETYPE_2D;
-				shader.views[slot].texture.sample_type = SG_IMAGESAMPLETYPE_FLOAT;
-				shader.texture_sampler_pairs[slot].stage = SG_SHADERSTAGE_FRAGMENT;
-				shader.texture_sampler_pairs[slot].view_slot = static_cast<uint8_t>(slot);
-				shader.texture_sampler_pairs[slot].sampler_slot = 0;
-			}
-			shader.texture_sampler_pairs[0].glsl_name = "pixels";
-			if (indexed)
-			{
-				shader.texture_sampler_pairs[1].glsl_name = "palette";
-			}
+				sg_shader_desc shader{};
+				shader.vertex_func.source = VERTEX_SOURCE;
+				shader.fragment_func.source = fragment_source.c_str();
+				shader.attrs[0].base_type = SG_SHADERATTRBASETYPE_FLOAT;
+				shader.attrs[0].glsl_name = "pos";
+				shader.samplers[0].stage = SG_SHADERSTAGE_FRAGMENT;
+				shader.samplers[0].sampler_type = SG_SAMPLERTYPE_FILTERING;
+				for (size_t slot{0}; slot < (indexed ? 2u : 1u); slot++)
+				{
+					shader.views[slot].texture.stage = SG_SHADERSTAGE_FRAGMENT;
+					shader.views[slot].texture.image_type = SG_IMAGETYPE_2D;
+					shader.views[slot].texture.sample_type = SG_IMAGESAMPLETYPE_FLOAT;
+					shader.texture_sampler_pairs[slot].stage = SG_SHADERSTAGE_FRAGMENT;
+					shader.texture_sampler_pairs[slot].view_slot = static_cast<uint8_t>(slot);
+					shader.texture_sampler_pairs[slot].sampler_slot = 0;
+				}
+				shader.texture_sampler_pairs[0].glsl_name = "pixels";
+				if (indexed)
+				{
+					shader.texture_sampler_pairs[1].glsl_name = "palette";
+				}
 
-			sg_pipeline_desc pipeline{};
-			pipeline.shader = sg_make_shader(&shader);
-			pipeline.layout.attrs[0].format = SG_VERTEXFORMAT_FLOAT2;
-			pipeline.primitive_type = SG_PRIMITIVETYPE_TRIANGLE_STRIP;
-			return sg_make_pipeline(&pipeline);
-		};
+				sg_pipeline_desc pipeline{};
+				pipeline.shader = sg_make_shader(&shader);
+				pipeline.layout.attrs[0].format = SG_VERTEXFORMAT_FLOAT2;
+				pipeline.primitive_type = SG_PRIMITIVETYPE_TRIANGLE_STRIP;
+				return sg_make_pipeline(&pipeline);
+			};
 
-		video.indexed_pipeline = make_pipeline(true);
-		video.rgba_pipeline = make_pipeline(false);
+			video.indexed_pipeline = make_pipeline(true);
+			video.rgba_pipeline = make_pipeline(false);
+		}
 
 		video.ready = true;
 		video.palette_dirty = true;
@@ -425,6 +413,7 @@ void main() {
 
 	void cleanup_cb()
 	{
+		video.arcade_crt.shutdown();
 		sg_shutdown();
 		audio.shutdown();
 	}
@@ -482,6 +471,7 @@ static Atom frame_loop(
 	app.event_cb = event_cb;
 	app.width = video.width * WINDOW_SCALE;
 	app.height = static_cast<int>(video.height * WINDOW_SCALE * video.pixel_height());
+	app.high_dpi = true;
 	app.fullscreen = unbox<bool>(fullscreen);
 	app.window_title = slow_unbox<String>(s, title)->c_str();
 	app.logger.func = slog_func;
@@ -546,25 +536,41 @@ static Atom present(VmState& state, Atom pixels, sg_pixel_format format)
 		video.palette_dirty = false;
 	}
 
-	sg_pass pass{};
-	pass.action.colors[0].load_action = SG_LOADACTION_CLEAR;
-	pass.action.colors[0].clear_value = {0.0f, 0.0f, 0.0f, 1.0f};
-	pass.swapchain = sglue_swapchain();
-	sg_begin_pass(&pass);
-
-	sg_bindings bindings{};
-	bindings.vertex_buffers[0] = video.quad;
-	bindings.views[0] = video.framebuffer_view;
-	if (indexed)
+	if (video.screen_emulation == ScreenEmulation::Arcade)
 	{
-		bindings.views[1] = video.palette_view;
+		video.arcade_crt.render(
+			video.quad,
+			video.framebuffer_view,
+			video.palette_view,
+			indexed,
+			video.width,
+			video.height,
+			sapp_width(),
+			sapp_height(),
+			sglue_swapchain());
 	}
-	bindings.samplers[0] = video.sampler;
-	sg_apply_pipeline(indexed ? video.indexed_pipeline : video.rgba_pipeline);
-	sg_apply_bindings(&bindings);
-	sg_draw(0, 4, 1);
+	else
+	{
+		sg_pass pass{};
+		pass.action.colors[0].load_action = SG_LOADACTION_CLEAR;
+		pass.action.colors[0].clear_value = {0.0f, 0.0f, 0.0f, 1.0f};
+		pass.swapchain = sglue_swapchain();
+		sg_begin_pass(&pass);
 
-	sg_end_pass();
+		sg_bindings bindings{};
+		bindings.vertex_buffers[0] = video.quad;
+		bindings.views[0] = video.framebuffer_view;
+		if (indexed)
+		{
+			bindings.views[1] = video.palette_view;
+		}
+		bindings.samplers[0] = video.sampler;
+		sg_apply_pipeline(indexed ? video.indexed_pipeline : video.rgba_pipeline);
+		sg_apply_bindings(&bindings);
+		sg_draw(0, 4, 1);
+
+		sg_end_pass();
+	}
 	sg_commit();
 
 	return Atom{};
