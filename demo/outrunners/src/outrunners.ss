@@ -121,7 +121,8 @@
          (paused? #f) (pending-shift 0) (show-fps? #f)
          (tick-dt (/ 1.0 60.0))
          (last-time (time-monotonic)) (accumulator 0.0)
-         (fps-time (time-monotonic)) (fps-frames 0) (fps-text "--"))
+         (frame-start (time-monotonic))
+         (fps-time (time-monotonic)) (fps-frames 0) (fps-work 0.0) (fps-text "--"))
     ;; 3x5 bitmap glyphs for digits 0-9, '.', '-' (packed 15 bits, MSB = top-left).
     (define fps-glyphs (vector 31599 9362 29671 29391 23497 31183 31215 29257 31727 31695 2 448))
     (define (draw-fps-overlay! pixels width text)
@@ -184,10 +185,14 @@
              (output (if (= (ref (ref frame 'viewport) 'width) (ref viewport 'width)) frame
                          (copy-rgba-center! presentation frame))))
         (set! fps-frames (+ fps-frames 1))
+        (set! fps-work (+ fps-work (- now frame-start)))
         (let ((fps-elapsed (- now fps-time)))
           (when (>= fps-elapsed 0.5)
-            (set! fps-text (number->string (/ (round (/ (* 10 fps-frames) fps-elapsed)) 10)))
+            (set! fps-text (if (> fps-work 0.0)
+                               (number->string (/ (round (/ (* 10 fps-frames) fps-work)) 10))
+                               "--"))
             (set! fps-frames 0)
+            (set! fps-work 0.0)
             (set! fps-time now)))
         (when show-fps?
           (draw-fps-overlay! (ref output 'pixels) (ref (ref output 'viewport) 'width) fps-text))
@@ -246,6 +251,7 @@
             (consume-pcm! buffer #t))))
     (define (frame)
       (let* ((now (time-monotonic)) (dt (min 0.1 (max 0.0 (- now last-time)))))
+        (set! frame-start now)
         (set! last-time now)
         (unless paused? (set! accumulator (+ accumulator dt)))
         (cond

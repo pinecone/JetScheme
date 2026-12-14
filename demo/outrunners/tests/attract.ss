@@ -1,5 +1,6 @@
 (include "../src/roms.ss")
 (include "../src/grid-cabinet.ss")
+(set! horizon-haze? #f)
 
 (define roms (load-roms (ref argv 0) (ref argv 1)))
 (define program (ref roms 'program))
