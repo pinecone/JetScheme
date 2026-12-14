@@ -28,12 +28,11 @@
 
 struct VmState;
 struct Frame;
-using Code = uint8_t;
 class Atom;
 
 #include <cstdio>
 
-void disassemble(FILE* out, Code* bc, size_t bc_size);
+void disassemble(FILE* out, const uint8_t* bc, size_t bc_size);
 
 #ifdef JET_TRACE
 
@@ -149,8 +148,8 @@ struct Profile
 	uint64_t op_counts[256]{};
 	uint64_t op_samples[256]{};
 	uint64_t ic_misses[256]{};
-	uintptr_t code_begin{};
-	size_t code_size{};
+	const Code* code_begin{};
+	size_t code_words{};
 	std::vector<uint32_t> site_index;
 	std::vector<SiteProfile> sites;
 	std::deque<PrimitiveProfile> primitives;
@@ -199,7 +198,8 @@ struct Profile
 	void stop();
 	void reset();
 	void bind(std::string_view name, Atom atom);
-	void prepare(const VmState& state, const Code* code, size_t size);
+	void prepare(const VmState& state, const Code* code, size_t n_words);
+	void op_trampoline(const Code* instruction);
 
 	void select(uint64_t* samples)
 	{
@@ -208,24 +208,23 @@ struct Profile
 
 	JET_ALWAYS_INLINE void op(const Code* instruction)
 	{
-		uint8_t op{instruction[OPCODE_SIZE - 1]};
-		if (context.linked)
+		if (std::optional<size_t> word_off{code_word_index(code_begin, code_words, instruction)}) [[likely]]
 		{
-			++pair_after[context.op][op];
-		}
-		++op_counts[op];
-		context = {.op = op, .linked = true};
-
-		uint64_t* samples{&op_samples[op]};
-		uintptr_t offset{reinterpret_cast<uintptr_t>(instruction) - code_begin};
-		if (offset < code_size)
-		{
-			SiteProfile& site{sites[site_index[offset / OPCODE_SIZE]]};
+			SiteProfile& site{sites[site_index[*word_off]]};
+			uint8_t op{site.op};
+			if (context.linked)
+			{
+				++pair_after[context.op][op];
+			}
+			++op_counts[op];
 			++site.work.count;
-			context.site = &site;
-			samples = &site.work.samples;
+			context = {.op = op, .site = &site, .linked = true};
+			select(&site.work.samples);
 		}
-		select(samples);
+		else
+		{
+			op_trampoline(instruction);
+		}
 	}
 
 	void primitive(PrimitiveProfile* primitive)

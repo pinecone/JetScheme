@@ -254,15 +254,19 @@ struct Gen
 			size_t offset = 0;
 			for (Field& field : o.fields)
 			{
+				size_t align = field_size(field.type);
+				offset = (offset + align - 1) & ~(align - 1);
 				field.offset = offset;
-				offset += field_size(field.type);
+				offset += align;
 			}
 			for (Field& field : o.ic_fields)
 			{
+				size_t align = field_size(field.type);
+				offset = (offset + align - 1) & ~(align - 1);
 				field.offset = offset;
-				offset += field_size(field.type);
+				offset += align;
 			}
-			o.operand_size = offset;
+			o.operand_size = offset == 0 ? 0 : (offset + 7) & ~size_t{7};
 		}
 		for (Op& o : ops)
 		{
@@ -315,9 +319,23 @@ static void print_fields(const Op& o)
 	}
 }
 
+static void print_struct_def(const std::string& name, const Op& o)
+{
+	bool empty = o.fields.empty() && o.ic_fields.empty();
+	if (empty)
+	{
+		print("struct OP_{} {{\n}};\n", name);
+	}
+	else
+	{
+		print("struct alignas(8) OP_{} {{\n", name);
+		print_fields(o);
+		print("}};\nstatic_assert(sizeof(OP_{}) == {});\n", name, o.operand_size);
+	}
+}
+
 static void print_structs(const Gen& gen)
 {
-	print("#pragma pack(push, 1)\n");
 	for (const Op& o : gen.ops)
 	{
 		if (!o.float_base.empty())
@@ -327,21 +345,17 @@ static void print_structs(const Gen& gen)
 		}
 		if (o.struct_name.empty())
 		{
-			print("struct OP_{} {{\n", o.name);
-			print_fields(o);
-			print("}};\n");
+			print_struct_def(o.name, o);
 			continue;
 		}
 		// Replica rows share their base name's struct.
 		if (o.name == o.struct_name + "0")
 		{
-			print("struct OP_{} {{\n", o.struct_name);
-			print_fields(o);
-			print("}};\n");
+			print_struct_def(o.struct_name, o);
 		}
 		print("using OP_{} = OP_{};\n", o.name, o.struct_name);
 	}
-	print("#pragma pack(pop)\n\n");
+	print("\n");
 }
 
 static void print_info(const Gen& gen)
@@ -356,14 +370,14 @@ static void print_info(const Gen& gen)
 	print("\tOpcode i_variant;\n");
 	print("\tstd::optional<Opcode> unboxed_float_opcode;\n");
 	print("\tstd::optional<Opcode> branch_fusion;\n");
-	print("\tsize_t operand_size;\n");
+	print("\tsize_t operand_words;\n");
 	print("\tUnboxedFloatKind unboxed_float_kind;\n");
 	print("}};\n\nconstexpr OpcodeInfo OPCODE_INFO[]{{\n");
 	for (const Op& o : gen.ops)
 	{
-		std::string size_expr = o.float_base.empty()
-		                    ? std::to_string(o.operand_size)
-		                    : "sizeof(OP_unboxed_float) - std::is_empty_v<OP_unboxed_float>";
+		std::string words_expr = o.float_base.empty()
+		                    ? std::to_string(o.operand_size / 8)
+		                    : "sizeof(OP_unboxed_float) / 8";
 		print(
 			"\t{{\"{}\", {}, {}, {}, {}, {}, Opcode::{}, {}, {}, {}, UnboxedFloatKind::{}}},\n",
 			o.name,
@@ -375,16 +389,25 @@ static void print_info(const Gen& gen)
 			o.i_variant,
 			o.unboxed_float_opcode,
 			o.branch_fusion,
-			size_expr,
+			words_expr,
 			o.float_kind.empty() ? "None" : o.float_kind);
 	}
-	print("}};\n\nconstexpr uint8_t OPCODE_POOL_REF_OFFSET[]{{\n");
+	print("}};\n\nconstexpr uint8_t OPCODE_POOL_REF_WORD[]{{\n");
 	for (const Op& o : gen.ops)
 	{
-		unsigned offset = o.pool_ref_index
-			? static_cast<unsigned>(o.fields[*o.pool_ref_index].offset)
-			: 255;
-		print("\t{},\n", offset);
+		unsigned word = 255;
+		if (o.pool_ref_index)
+		{
+			size_t off = o.fields[*o.pool_ref_index].offset;
+			if (off % 8 != 0)
+			{
+				print("pool_ref field {} of {} is not 8-byte aligned (offset {})\n",
+				      o.fields[*o.pool_ref_index].name, o.name, off);
+				std::exit(1);
+			}
+			word = static_cast<unsigned>(off / 8);
+		}
+		print("\t{},\n", word);
 	}
 	print("}};\n\n");
 }
@@ -421,7 +444,7 @@ int main(int argc, char* argv[])
 	gen.op("ldb").writes_i0().args(u16("dst"), u16("idx"));
 	gen.op("stb").args(u16("idx"), u16("src"));
 	gen.op("box").args(u16("reg"));
-	gen.op("clo").args(u16("dst"), u64("tmpl"), u16("n_captures")).pool_ref("tmpl");
+	gen.op("clo").args(u16("dst"), u16("n_captures"), u64("tmpl")).pool_ref("tmpl");
 
 	gen.op("add").args(u16("dst"), u16("a"), u16("b"));
 	gen.op("add0").args(u16("dst"), u16("a"));
@@ -458,17 +481,17 @@ int main(int argc, char* argv[])
 
 	gen.op("bn").args(u16("src"), u32("size"));
 	gen.op("bcmp").if_cmp().args(u16("a"), u16("b"), u32("size"));
-	gen.op("bcmpi").if_cmp().args(u16("a"), u64("imm"), u32("size")).i_of("bcmp");
+	gen.op("bcmpi").if_cmp().args(u16("a"), u32("size"), u64("imm")).i_of("bcmp");
 	gen.op("beq").if_cmp().args(u16("a"), u16("b"), u32("size"));
-	gen.op("beqi").if_cmp().args(u16("a"), u64("imm"), u32("size")).i_of("beq").pool_ref("imm");
+	gen.op("beqi").if_cmp().args(u16("a"), u32("size"), u64("imm")).i_of("beq").pool_ref("imm");
 	gen.op("blt").if_cmp().args(u16("a"), u16("b"), u32("size"));
-	gen.op("blti").if_cmp().args(u16("a"), u64("imm"), u32("size")).i_of("blt");
+	gen.op("blti").if_cmp().args(u16("a"), u32("size"), u64("imm")).i_of("blt");
 	gen.op("ble").if_cmp().args(u16("a"), u16("b"), u32("size"));
-	gen.op("blei").if_cmp().args(u16("a"), u64("imm"), u32("size")).i_of("ble");
+	gen.op("blei").if_cmp().args(u16("a"), u32("size"), u64("imm")).i_of("ble");
 	gen.op("bgt").if_cmp().args(u16("a"), u16("b"), u32("size"));
-	gen.op("bgti").if_cmp().args(u16("a"), u64("imm"), u32("size")).i_of("bgt");
+	gen.op("bgti").if_cmp().args(u16("a"), u32("size"), u64("imm")).i_of("bgt");
 	gen.op("bge").if_cmp().args(u16("a"), u16("b"), u32("size"));
-	gen.op("bgei").if_cmp().args(u16("a"), u64("imm"), u32("size")).i_of("bge");
+	gen.op("bgei").if_cmp().args(u16("a"), u32("size"), u64("imm")).i_of("bge");
 
 	gen.op("ret").args(u16("src"));
 	gen.op("c").call_shaped().args(u16("w"), u16("callee"), u16("nargs"));
@@ -524,13 +547,13 @@ int main(int argc, char* argv[])
 		.ic(u64("dispatch_key"), u64("cached_index"), u64("cached_key"));
 	gen.op("stko0").field_op().args(u16("key"), u16("val"))
 		.ic(u64("dispatch_key"), u64("cached_index"), u64("cached_key"));
-	gen.op("stki").field_op().args(u16("obj"), u64("key"), u16("val")).i_of("stk").pool_ref("key")
+	gen.op("stki").field_op().args(u16("obj"), u16("val"), u64("key")).i_of("stk").pool_ref("key")
 		.ic(u64("dispatch_key"), u64("cached_index"), u64("cached_key"));
 	gen.op("stkivd0").field_op().args(u16("obj"), u64("key")).pool_ref("key")
 		.ic(u64("dispatch_key"), u64("cached_index"), u64("cached_key"));
 	gen.op("ldkd").field_op().writes_i0().args(u16("dst"), u16("obj"), u16("key"), u16("dfl"))
 		.ic(u64("dispatch_key"), u64("cached_index"), u64("cached_key"));
-	gen.op("ldkdi").field_op().writes_i0().args(u16("dst"), u16("obj"), u64("key"), u16("dfl")).i_of("ldkd").pool_ref("key")
+	gen.op("ldkdi").field_op().writes_i0().args(u16("dst"), u16("obj"), u16("dfl"), u64("key")).i_of("ldkd").pool_ref("key")
 		.ic(u64("dispatch_key"), u64("cached_index"), u64("cached_key"));
 
 	gen.op("rst").call_shaped().args(u16("w"));

@@ -103,14 +103,14 @@ static void validate_numeric_immediate(VmState& vm, Opcode opcode, const Code* o
 		case Opcode::lei:
 		case Opcode::gti:
 		case Opcode::gei:
-			std::memcpy(&bits, operands + offsetof(OP_addi, imm), sizeof(bits));
+			bits = reinterpret_cast<const OP_addi*>(operands)->imm;
 			break;
 		case Opcode::bcmpi:
 		case Opcode::blti:
 		case Opcode::blei:
 		case Opcode::bgti:
 		case Opcode::bgei:
-			std::memcpy(&bits, operands + offsetof(OP_bcmpi, imm), sizeof(bits));
+			bits = reinterpret_cast<const OP_bcmpi*>(operands)->imm;
 			break;
 		default:
 			if (unboxed_float_kind(opcode) != UnboxedFloatKind::None)
@@ -609,10 +609,10 @@ JET_COLD void print_stack_trace(VmState* vm)
 	}
 }
 
-Code* parse_debug_section(
+const uint8_t* parse_debug_section(
 	VmState* vm,
-	Code* cursor,
-	Code* end,
+	const uint8_t* cursor,
+	const uint8_t* end,
 	std::vector<std::string>& files,
 	std::vector<LambdaDebug>& source_maps)
 {
@@ -630,7 +630,7 @@ Code* parse_debug_section(
 		const void* nul{memchr(cursor, '\0', static_cast<size_t>(end - cursor))};
 		JET_DIE_UNLESS(vm, nul != nullptr, "invalid debug section");
 		const char* name{reinterpret_cast<const char*>(cursor)};
-		cursor = static_cast<Code*>(const_cast<void*>(nul)) + 1;
+		cursor = static_cast<const uint8_t*>(nul) + 1;
 		files.emplace_back(name);
 	}
 	uint32_t n_source_maps{0};
@@ -662,44 +662,178 @@ Code* parse_debug_section(
 	return cursor;
 }
 
-LoadedProgram load_program(VmState& vm, Code* bytecode, size_t n_bytes)
+BytecodeLayout parse_bytecode_layout(VmState* vm, const uint8_t* bytecode, size_t n_bytes)
+{
+	JET_DIE_UNLESS(vm, n_bytes >= sizeof(BytecodeHeader), "invalid bytecode: truncated header");
+	BytecodeLayout layout{};
+	std::memcpy(&layout.header, bytecode, sizeof(layout.header));
+	JET_DIE_UNLESS(vm, layout.header.debug_offset <= n_bytes
+	               && layout.header.debug_offset >= sizeof(BytecodeHeader),
+	               "invalid bytecode: debug_offset out of range");
+	size_t pre_debug{static_cast<size_t>(layout.header.debug_offset) - sizeof(BytecodeHeader)};
+	JET_DIE_UNLESS(vm, layout.header.code_words <= pre_debug / sizeof(Code),
+	               "invalid bytecode: code section out of range");
+	JET_DIE_UNLESS(vm, code_range_valid(layout.header.toplevel_word_off,
+	                                    layout.header.toplevel_words,
+	                                    layout.header.code_words),
+	               "invalid bytecode: toplevel code range out of bounds");
+	size_t code_bytes{static_cast<size_t>(layout.header.code_words) * sizeof(Code)};
+	layout.pool_begin = bytecode + sizeof(BytecodeHeader);
+	layout.code_begin = bytecode + layout.header.debug_offset - code_bytes;
+	layout.pool_end = layout.code_begin;
+	layout.debug_begin = bytecode + layout.header.debug_offset;
+	layout.debug_end = bytecode + n_bytes;
+	return layout;
+}
+
+LoadedProgram load_program(VmState& vm, const uint8_t* bytecode, size_t n_bytes)
 {
 	LoadedProgram prog;
-	auto&& link_opcode_handlers = [&](Code* body, Code* end)
+	BytecodeLayout layout{parse_bytecode_layout(&vm, bytecode, n_bytes)};
+	const BytecodeHeader& header{layout.header};
+	prog.image = CodeImage{layout.code_begin, static_cast<size_t>(header.code_words)};
+	prog.n_toplevel_slots = header.n_toplevel_slots;
+
+	std::vector<LambdaDebug> source_maps;
+	parse_debug_section(&vm, layout.debug_begin, layout.debug_end, vm.debug.files, source_maps);
+
+	struct CodeRange { Code* start; Code* stop; };
+	std::vector<CodeRange> ranges;
+
+	const uint8_t* pool_ptr{layout.pool_begin};
+	size_t next_source_map{0};
+	auto&& decode_constant = [&](const uint8_t* cursor, Atom& out) -> const uint8_t*
 	{
-		// The opcode tag stays in place so trace and profile can recover it.
-		Code* code{body};
-		while (code < end)
+		ConstTag tag{static_cast<ConstTag>(*cursor++)};
+		switch (tag)
 		{
-			uint8_t opcode{code[VM_OP_SLOT_SIZE]};
-			size_t step{opcode_step(opcode, code + OPCODE_SIZE)};
-			uint8_t pool_ref_offset{OPCODE_POOL_REF_OFFSET[opcode]};
-			if (pool_ref_offset != 0xFF)
+			case ConstTag::Number:
 			{
-				// Emitted bodies only reference pool entries decoded before them
-				// (constants are interned while a body is emitted, before the
-				// lambda's own pool slot is reserved), so the bounds check below
-				// catches any violation.
-				Code* atom_field{code + OPCODE_SIZE + pool_ref_offset};
-				uint64_t bits;
-				std::memcpy(&bits, atom_field, sizeof(bits));
-				if (is_pool_ref(bits))
+				PoolNumber entry;
+				std::memcpy(&entry, cursor, sizeof(entry));
+				out = box(Number::from_ieee(entry.value));
+				return cursor + sizeof(entry);
+			}
+			case ConstTag::Boolean:
+			{
+				PoolBoolean entry;
+				std::memcpy(&entry, cursor, sizeof(entry));
+				out = box(static_cast<bool>(entry.value));
+				return cursor + sizeof(entry);
+			}
+			case ConstTag::Character:
+			{
+				PoolCharacter entry;
+				std::memcpy(&entry, cursor, sizeof(entry));
+				out = box(entry.value);
+				return cursor + sizeof(entry);
+			}
+			case ConstTag::String:
+			{
+				PoolString entry;
+				std::memcpy(&entry, cursor, sizeof(entry));
+				cursor += sizeof(entry);
+				out = vm.gc.alloc_tagged<String>(vm, reinterpret_cast<const char*>(cursor), entry.n_bytes);
+				return cursor + entry.n_bytes;
+			}
+			case ConstTag::Symbol:
+			{
+				const char* text{reinterpret_cast<const char*>(cursor)};
+				out = box(vm.symbols.intern(text));
+				return cursor + strlen(text) + 1;
+			}
+			case ConstTag::EmptyList:
+				out = box(EmptyList{});
+				return cursor;
+			case ConstTag::Unknown:
+				out = Atom{};
+				return cursor;
+			case ConstTag::GlobalName:
+			{
+				const char* name{reinterpret_cast<const char*>(cursor)};
+				Atom* atom{vm.env.lookup(name)};
+				JET_DIE_UNLESS(&vm, atom, "unknown primitive in pool: <{}>", name);
+				out = *atom;
+				return cursor + strlen(name) + 1;
+			}
+			case ConstTag::Lambda:
+			{
+				PoolLambda lam;
+				std::memcpy(&lam, cursor, sizeof(lam));
+				cursor += sizeof(lam);
+				Arity arity{lam.is_n_ary ? n_ary() : exactly(lam.arity)};
+				JET_DIE_UNLESS(&vm, code_range_valid(lam.code_word_off, lam.code_words, header.code_words),
+					"invalid bytecode: lambda code range out of bounds");
+				Code* lambda_code{prog.image.words + lam.code_word_off};
+				const char* lambda_name{reinterpret_cast<const char*>(cursor)};
+				cursor += strlen(lambda_name) + 1;
+				JET_DIE_UNLESS(&vm, next_source_map < source_maps.size(), "invalid debug section");
+				LambdaDebug entry{std::move(source_maps[next_source_map])};
+				++next_source_map;
+				entry.name = lambda_name;
+				entry.code_size = static_cast<size_t>(lam.code_words);
+				vm.debug.code.emplace(lambda_code, std::move(entry));
+				ranges.push_back({lambda_code, lambda_code + lam.code_words});
+				out = Lambda::alloc(vm, lambda_code, arity, lam.n_locals, static_cast<uint16_t>(0));
+				return cursor;
+			}
+		}
+		JET_DIE(&vm, "unknown constant-pool tag <{}>", static_cast<int>(tag));
+	};
+	prog.constants.reserve(header.n_constants);
+	for (uint32_t i{0}; i < header.n_constants; ++i)
+	{
+		Atom value{Atom{}};
+		pool_ptr = decode_constant(pool_ptr, value);
+		prog.constants.push_back(value);
+	}
+	JET_DIE_UNLESS(&vm, pool_ptr == layout.pool_end, "invalid bytecode: constant pool size mismatch");
+	Code* toplevel_code{prog.image.words + header.toplevel_word_off};
+	JET_DIE_UNLESS(&vm, next_source_map + 1 == source_maps.size(), "invalid debug section");
+	LambdaDebug toplevel{std::move(source_maps[next_source_map])};
+	toplevel.code_size = static_cast<size_t>(header.toplevel_words);
+	vm.toplevel_code = toplevel_code;
+	vm.toplevel_code_size = toplevel.code_size;
+	vm.debug.code.emplace(toplevel_code, std::move(toplevel));
+	ranges.push_back({toplevel_code, toplevel_code + header.toplevel_words});
+
+	// Prepare profile & trace tables before handler patching overwrites opcode tags.
+	JET_PROFILE_PREPARE(vm, prog.image.words, prog.image.n_words);
+#ifdef JET_TRACE
+	vm.debug.trace_code_begin = prog.image.words;
+	vm.debug.trace_ops.assign(prog.image.n_words, 0);
+#endif
+
+	auto&& link_opcode_handlers = [&](Code* body, Code* stop)
+	{
+		Code* code{body};
+		while (code < stop)
+		{
+			uint8_t opcode{static_cast<uint8_t>(*code)};
+#ifdef JET_TRACE
+			vm.debug.trace_ops[static_cast<size_t>(code - prog.image.words)] = opcode;
+#endif
+			size_t step{opcode_step(opcode, code + OPCODE_WORDS)};
+			uint8_t pool_ref_word{OPCODE_POOL_REF_WORD[opcode]};
+			if (pool_ref_word != 0xFF)
+			{
+				Code& atom_field{code[OPCODE_WORDS + pool_ref_word]};
+				if (is_pool_ref(atom_field))
 				{
-					uint32_t index{pool_ref_index(bits)};
+					uint32_t index{pool_ref_index(atom_field)};
 					JET_DIE_UNLESS(&vm, index < prog.constants.size(),
 						"constant pool index {} out of range", index);
-					Atom value{prog.constants[index]};
-					std::memcpy(atom_field, &value.bits, sizeof(value.bits));
+					atom_field = prog.constants[index].bits;
 				}
 			}
 
 			Opcode op_kind{static_cast<Opcode>(opcode)};
-			validate_numeric_immediate(vm, op_kind, code + OPCODE_SIZE);
+			validate_numeric_immediate(vm, op_kind, code + OPCODE_WORDS);
 
 			VmOp handler{dispatch_table[opcode]};
 			if (op_kind == Opcode::ashi)
 			{
-				OP_ashi* operands{reinterpret_cast<OP_ashi*>(code + OPCODE_SIZE)};
+				OP_ashi* operands{reinterpret_cast<OP_ashi*>(code + OPCODE_WORDS)};
 				uint32_t magnitude{};
 				ImmPrep direction{prepare_shift_immediate(operands->imm, magnitude)};
 				if (direction != ImmPrep::Dynamic)
@@ -710,7 +844,7 @@ LoadedProgram load_program(VmState& vm, Code* bytecode, size_t n_bytes)
 			}
 			else if (op_kind == Opcode::bandi)
 			{
-				OP_bandi* operands{reinterpret_cast<OP_bandi*>(code + OPCODE_SIZE)};
+				OP_bandi* operands{reinterpret_cast<OP_bandi*>(code + OPCODE_WORDS)};
 				int32_t mask{};
 				if (prepare_int32_immediate(operands->imm, mask))
 				{
@@ -720,7 +854,7 @@ LoadedProgram load_program(VmState& vm, Code* bytecode, size_t n_bytes)
 			}
 			else if (unboxed_float_kind(op_kind) != UnboxedFloatKind::None)
 			{
-				OP_unboxed_float* operands{reinterpret_cast<OP_unboxed_float*>(code + OPCODE_SIZE)};
+				OP_unboxed_float* operands{reinterpret_cast<OP_unboxed_float*>(code + OPCODE_WORDS)};
 				handler = unboxed_float_handler(op_kind, operands->mode);
 				bool is_imm_mode{is_unboxed_float_imm_mode(operands->mode)};
 				if (op_kind == Opcode::ashf && is_imm_mode)
@@ -745,127 +879,15 @@ LoadedProgram load_program(VmState& vm, Code* bytecode, size_t n_bytes)
 					}
 				}
 			}
-			std::memcpy(code, &handler, sizeof(handler));
-
+			*code = std::bit_cast<uint64_t>(handler);
 			code += step;
 		}
 	};
-	Code* prog_ptr{bytecode};
-	Code* const end{bytecode + n_bytes};
-	std::vector<LambdaDebug> source_maps;
-	prog_ptr = parse_debug_section(&vm, prog_ptr, end, vm.debug.files, source_maps);
-	JET_DIE_UNLESS(
-		&vm,
-		static_cast<size_t>(end - prog_ptr) >= sizeof(prog.n_toplevel_slots),
-		"invalid bytecode: not enough bytes for n_toplevel_slots (size = {}, consumed = {})",
-		n_bytes,
-		prog_ptr - bytecode);
-	std::memcpy(&prog.n_toplevel_slots, prog_ptr, sizeof(prog.n_toplevel_slots));
-	prog_ptr += sizeof(prog.n_toplevel_slots);
-	uint32_t n_constants{0};
-	JET_DIE_UNLESS(
-		&vm,
-		static_cast<size_t>(end - prog_ptr) >= sizeof(n_constants),
-		"invalid bytecode: not enough bytes for n_constants (size = {}, consumed = {})",
-		n_bytes,
-		prog_ptr - bytecode);
-	std::memcpy(&n_constants, prog_ptr, sizeof(n_constants));
-	prog_ptr += sizeof(n_constants);
-	size_t next_source_map{0};
-	auto&& decode_constant = [&](Code* code, Atom& out) -> Code*
+	for (const CodeRange& r : ranges)
 	{
-		ConstTag tag{static_cast<ConstTag>(*code++)};
-		switch (tag)
-		{
-			case ConstTag::Number:
-			{
-				PoolNumber entry;
-				std::memcpy(&entry, code, sizeof(entry));
-				out = box(Number::from_ieee(entry.value));
-				return code + sizeof(entry);
-			}
-			case ConstTag::Boolean:
-			{
-				PoolBoolean entry;
-				std::memcpy(&entry, code, sizeof(entry));
-				out = box(static_cast<bool>(entry.value));
-				return code + sizeof(entry);
-			}
-			case ConstTag::Character:
-			{
-				PoolCharacter entry;
-				std::memcpy(&entry, code, sizeof(entry));
-				out = box(entry.value);
-				return code + sizeof(entry);
-			}
-			case ConstTag::String:
-			{
-				PoolString entry;
-				std::memcpy(&entry, code, sizeof(entry));
-				code += sizeof(entry);
-				out = vm.gc.alloc_tagged<String>(vm, reinterpret_cast<char*>(code), entry.n_bytes);
-				return code + entry.n_bytes;
-			}
-			case ConstTag::Symbol:
-			{
-				char* text{reinterpret_cast<char*>(code)};
-				out = box(vm.symbols.intern(text));
-				return code + strlen(text) + 1;
-			}
-			case ConstTag::EmptyList:
-				out = box(EmptyList{});
-				return code;
-			case ConstTag::Unknown:
-				out = Atom{};
-				return code;
-			case ConstTag::GlobalName:
-			{
-				char* name{reinterpret_cast<char*>(code)};
-				Atom* atom{vm.env.lookup(name)};
-				JET_DIE_UNLESS(&vm, atom, "unknown primitive in pool: <{}>", name);
-				out = *atom;
-				return code + strlen(name) + 1;
-			}
-			case ConstTag::Lambda:
-			{
-				PoolLambda header;
-				std::memcpy(&header, code, sizeof(header));
-				code += sizeof(header);
-				Arity arity{header.is_n_ary ? n_ary() : exactly(header.arity)};
-				Code* lambda_code{code};
-				code += header.code_size;
-				link_opcode_handlers(lambda_code, lambda_code + header.code_size);
-				const char* lambda_name{reinterpret_cast<const char*>(code)};
-				code += strlen(lambda_name) + 1;
-				JET_DIE_UNLESS(&vm, next_source_map < source_maps.size(), "invalid debug section");
-				LambdaDebug entry{std::move(source_maps[next_source_map])};
-				++next_source_map;
-				entry.name = lambda_name;
-				entry.code_size = header.code_size;
-				vm.debug.code.emplace(lambda_code, std::move(entry));
-				out = Lambda::alloc(vm, lambda_code, arity, header.n_locals, static_cast<uint16_t>(0));
-				return code;
-			}
-		}
-		JET_DIE(&vm, "unknown constant-pool tag <{}>", static_cast<int>(tag));
-	};
-	prog.constants.reserve(n_constants);
-	for (uint32_t i{0}; i < n_constants; ++i)
-	{
-		Atom value{Atom{}};
-		prog_ptr = decode_constant(prog_ptr, value);
-		prog.constants.push_back(value);
+		link_opcode_handlers(r.start, r.stop);
 	}
-	Code* toplevel_code{prog_ptr};
-	JET_DIE_UNLESS(&vm, next_source_map + 1 == source_maps.size(), "invalid debug section");
-	LambdaDebug toplevel{std::move(source_maps[next_source_map])};
-	toplevel.code_size = static_cast<size_t>(bytecode + n_bytes - toplevel_code);
-	vm.toplevel_code = toplevel_code;
-	vm.toplevel_code_size = toplevel.code_size;
-	vm.debug.code.emplace(toplevel_code, std::move(toplevel));
-	link_opcode_handlers(prog_ptr, bytecode + n_bytes);
-	prog.code = prog_ptr;
-	JET_PROFILE_PREPARE(vm, bytecode, n_bytes);
+	prog.code = toplevel_code;
 	return prog;
 }
 
@@ -907,9 +929,18 @@ enum class CallTail
 // Return addresses installed at coroutine stack bottoms (`retr`), at frames
 // suspended by a tail-position yield (`retn`), and under a host call
 // (`reth`); none exists in compiled code.
-static Code g_retc_code[OPCODE_SIZE];
-static Code g_retu_code[OPCODE_SIZE];
-static Code g_return_to_host_code[OPCODE_SIZE];
+static Code g_retc_code[OPCODE_WORDS];
+static Code g_retu_code[OPCODE_WORDS];
+static Code g_return_to_host_code[OPCODE_WORDS];
+
+uint8_t vm_trampoline_opcode(const VmState* vm, const Code* instruction)
+{
+	if (instruction == g_retc_code) return static_cast<uint8_t>(Opcode::retr);
+	if (instruction == g_retu_code) return static_cast<uint8_t>(Opcode::retn);
+	if (instruction == g_return_to_host_code) return static_cast<uint8_t>(Opcode::reth);
+	if (vm != nullptr && instruction == vm->halt_code) return static_cast<uint8_t>(Opcode::hlt);
+	return static_cast<uint8_t>(Opcode::retx);
+}
 
 JET_NOINLINE static void grow_stack(VmState& vm, Atom* needed_top)
 {
@@ -1020,7 +1051,7 @@ JET_ALWAYS_INLINE JET_PRESERVE_NONE static void op_enter_lambda_fast(VM_OP_PARAM
 	}
 	else
 	{
-		const Ic* op{reinterpret_cast<const Ic*>(pc - sizeof(Ic))};
+		const Ic* op{reinterpret_cast<const Ic*>(pc - op_words<Ic>())};
 		uint64_t code_bits{op->ic_code};
 		code = std::bit_cast<Code*>(code_bits);
 		n_locals = op->ic_n_locals;
@@ -1186,7 +1217,7 @@ JET_NOINLINE JET_PRESERVE_NONE static void op_gc_slow(VM_OP_PARAMS)
 {
 	s.stack_top = stack_top;
 	collect(s);
-	VmOp handler{decode_op(pc - OPCODE_SIZE)};
+	VmOp handler{std::bit_cast<VmOp>(pc[-1])};
 	JET_MUSTTAIL return handler(VM_OP_ARGS);
 }
 
@@ -1234,7 +1265,7 @@ JET_PRESERVE_NONE static void op_iter_impl(VM_OP_PARAMS)
 		JET_PROFILE_MISS(op->dispatch_key, type_key);
 		op->dispatch_key = type_key;
 		VmOp coro_handler{op_iter_next_coro<Op, outputs>};
-		std::memcpy(pc - OPCODE_SIZE, &coro_handler, sizeof(coro_handler));
+		pc[-1] = std::bit_cast<uint64_t>(coro_handler);
 		JET_MUSTTAIL return op_iter_next_coro<Op, outputs>(VM_OP_ARGS);
 	}
 	if (unbox<Struct>(value)->type->kind() != StructKind::Cursor) [[unlikely]]
@@ -1252,7 +1283,7 @@ JET_PRESERVE_NONE static void op_iter_impl(VM_OP_PARAMS)
 	// %hashset-cursor, %hashmap-cursor), so the type pointer outlives every cursor
 	// and cannot be recycled behind this key.
 	op->dispatch_key = std::bit_cast<uint64_t>(cursor->type);
-	std::memcpy(pc - OPCODE_SIZE, &handler, sizeof(handler));
+	pc[-1] = std::bit_cast<uint64_t>(handler);
 	JET_MUSTTAIL return handler(VM_OP_ARGS);
 }
 
@@ -1261,9 +1292,10 @@ JET_PRESERVE_NONE static void op_iter_impl(VM_OP_PARAMS)
 template <typename Access>
 JET_NOINLINE JET_PRESERVE_NONE static void op_iter_next_slow(VM_OP_PARAMS)
 {
-	typename Access::Op* op{reinterpret_cast<typename Access::Op*>(pc)};
+	using Op = typename Access::Op;
+	Op* op{reinterpret_cast<Op*>(pc)};
 	static_cast<typename Access::CursorType*>(unbox<Struct>(frame_regs[op->cursor]))->detach();
-	pc += sizeof(*op) + op->size;
+	pc += op_words<Op>() + op->size;
 	DISPATCH();
 }
 
@@ -1282,7 +1314,7 @@ JET_PRESERVE_NONE static void op_iter_next_fast(VM_OP_PARAMS)
 	IterResult result{Access::next_fast(op, frame_regs, cursor)};
 	if (result == IterResult::Yielded) [[likely]]
 	{
-		pc += sizeof(*op);
+		pc += op_words<Op>();
 		DISPATCH();
 	}
 	if (result == IterResult::Exhausted)
@@ -1555,7 +1587,7 @@ JET_NOINLINE JET_PRESERVE_NONE static void op_iter_coro_slow(VM_OP_PARAMS)
 	{
 		case CoroState::Completed:
 			coro->state = CoroState::Dead;
-			pc += sizeof(*op) + op->size;
+			pc += op_words<Op>() + op->size;
 			DISPATCH();
 		case CoroState::Running:
 			if (coro->running_index < s.running.size() && s.running[coro->running_index] == coro)
@@ -1606,7 +1638,7 @@ JET_PRESERVE_NONE static void op_iter_next_coro(VM_OP_PARAMS)
 	{
 		coro->dst = op->dst;
 	}
-	Code* next{pc + sizeof(*op)};
+	Code* next{pc + op_words<Op>()};
 	coro->consequent_pc = next;
 	frame->code = next;
 
@@ -1815,7 +1847,7 @@ JET_NOINLINE static VmOp resolve_callee(VmState& vm, Atom callee, size_t nargs, 
 JET_PRESERVE_NONE static void op_mov(VM_OP_PARAMS)
 {
 	OP_mov* op{reinterpret_cast<OP_mov*>(pc)};
-	pc += sizeof(*op);
+	pc += op_words<OP_mov>();
 	i0 = frame_regs[op->src];
 	frame_regs[op->dst] = i0;
 	DISPATCH();
@@ -1824,7 +1856,7 @@ JET_PRESERVE_NONE static void op_mov(VM_OP_PARAMS)
 JET_PRESERVE_NONE static void op_trunc(VM_OP_PARAMS)
 {
 	OP_trunc* operands{reinterpret_cast<OP_trunc*>(pc)};
-	pc += sizeof(*operands);
+	pc += op_words<OP_trunc>();
 	Atom value{frame_regs[operands->src]};
 	type_check<jet::Type::Number>(s, value);
 	frame_regs[operands->dst] = truncate_number(value);
@@ -1834,7 +1866,7 @@ JET_PRESERVE_NONE static void op_trunc(VM_OP_PARAMS)
 JET_PRESERVE_NONE static void op_car(VM_OP_PARAMS)
 {
 	OP_car* operands{reinterpret_cast<OP_car*>(pc)};
-	pc += sizeof(*operands);
+	pc += op_words<OP_car>();
 	Atom value{frame_regs[operands->src]};
 	type_check<jet::Type::Pair>(s, value);
 	i0 = unbox<Cons>(value)->car;
@@ -1845,7 +1877,7 @@ JET_PRESERVE_NONE static void op_car(VM_OP_PARAMS)
 JET_PRESERVE_NONE static void op_cdr(VM_OP_PARAMS)
 {
 	OP_cdr* operands{reinterpret_cast<OP_cdr*>(pc)};
-	pc += sizeof(*operands);
+	pc += op_words<OP_cdr>();
 	Atom value{frame_regs[operands->src]};
 	type_check<jet::Type::Pair>(s, value);
 	i0 = unbox<Cons>(value)->cdr;
@@ -1857,7 +1889,7 @@ template <double (*op)(double), typename Instr, auto normalize = Number::from_ie
 JET_PRESERVE_NONE static void op_unary(VM_OP_PARAMS)
 {
 	Instr* operands{reinterpret_cast<Instr*>(pc)};
-	pc += sizeof(*operands);
+	pc += op_words<Instr>();
 	Atom value{frame_regs[operands->src]};
 	type_check<jet::Type::Number>(s, value);
 	frame_regs[operands->dst] = box(normalize(op(unbox<Number>(value))));
@@ -1878,7 +1910,7 @@ static constexpr auto& op_ceil = op_unary<std::ceil, OP_ceil>;
 JET_PRESERVE_NONE static void op_mov2(VM_OP_PARAMS)
 {
 	OP_mov2* op{reinterpret_cast<OP_mov2*>(pc)};
-	pc += sizeof(*op);
+	pc += op_words<OP_mov2>();
 	frame_regs[op->dst0] = frame_regs[op->src0];
 	frame_regs[op->dst1] = frame_regs[op->src1];
 	DISPATCH();
@@ -1887,7 +1919,7 @@ JET_PRESERVE_NONE static void op_mov2(VM_OP_PARAMS)
 JET_PRESERVE_NONE static void op_ldi(VM_OP_PARAMS)
 {
 	OP_ldi* op{reinterpret_cast<OP_ldi*>(pc)};
-	pc += sizeof(*op);
+	pc += op_words<OP_ldi>();
 	i0 = Atom::from_bits(op->imm);
 	frame_regs[op->dst] = i0;
 	DISPATCH();
@@ -1896,7 +1928,7 @@ JET_PRESERVE_NONE static void op_ldi(VM_OP_PARAMS)
 JET_PRESERVE_NONE static void op_ldc(VM_OP_PARAMS)
 {
 	OP_ldc* op{reinterpret_cast<OP_ldc*>(pc)};
-	pc += sizeof(*op);
+	pc += op_words<OP_ldc>();
 	i0 = frame->closure->captures[op->idx];
 	frame_regs[op->dst] = i0;
 	DISPATCH();
@@ -1905,7 +1937,7 @@ JET_PRESERVE_NONE static void op_ldc(VM_OP_PARAMS)
 JET_PRESERVE_NONE static void op_ldcb(VM_OP_PARAMS)
 {
 	OP_ldcb* op{reinterpret_cast<OP_ldcb*>(pc)};
-	pc += sizeof(*op);
+	pc += op_words<OP_ldcb>();
 	Slot* slot{unbox<Slot>(frame->closure->captures[op->idx])};
 	i0 = slot->value;
 	frame_regs[op->dst] = i0;
@@ -1915,7 +1947,7 @@ JET_PRESERVE_NONE static void op_ldcb(VM_OP_PARAMS)
 JET_PRESERVE_NONE static void op_stcb(VM_OP_PARAMS)
 {
 	OP_stcb* op{reinterpret_cast<OP_stcb*>(pc)};
-	pc += sizeof(*op);
+	pc += op_words<OP_stcb>();
 	Slot* slot{unbox<Slot>(frame->closure->captures[op->idx])};
 	slot->value = frame_regs[op->src];
 	slot->version = next_slot_version();
@@ -1925,7 +1957,7 @@ JET_PRESERVE_NONE static void op_stcb(VM_OP_PARAMS)
 JET_PRESERVE_NONE static void op_ldb(VM_OP_PARAMS)
 {
 	OP_ldb* op{reinterpret_cast<OP_ldb*>(pc)};
-	pc += sizeof(*op);
+	pc += op_words<OP_ldb>();
 	Slot* slot{unbox<Slot>(frame_regs[op->idx])};
 	i0 = slot->value;
 	frame_regs[op->dst] = i0;
@@ -1935,7 +1967,7 @@ JET_PRESERVE_NONE static void op_ldb(VM_OP_PARAMS)
 JET_PRESERVE_NONE static void op_stb(VM_OP_PARAMS)
 {
 	OP_stb* op{reinterpret_cast<OP_stb*>(pc)};
-	pc += sizeof(*op);
+	pc += op_words<OP_stb>();
 	Slot* slot{unbox<Slot>(frame_regs[op->idx])};
 	slot->value = frame_regs[op->src];
 	slot->version = next_slot_version();
@@ -1946,7 +1978,7 @@ JET_PRESERVE_NONE static void op_box(VM_OP_PARAMS)
 {
 	JET_GC_CHECK();
 	OP_box* op{reinterpret_cast<OP_box*>(pc)};
-	pc += sizeof(*op);
+	pc += op_words<OP_box>();
 	Atom prev{frame_regs[op->reg]};
 	frame_regs[op->reg] = s.gc.alloc_tagged<Slot>(s, prev);
 	DISPATCH();
@@ -1956,19 +1988,19 @@ JET_PRESERVE_NONE static void op_clo(VM_OP_PARAMS)
 {
 	JET_GC_CHECK();
 	OP_clo* op{reinterpret_cast<OP_clo*>(pc)};
-	pc += sizeof(*op);
+	pc += op_words<OP_clo>();
 
 	Lambda& tmpl{*unbox<Lambda>(Atom::from_bits(op->tmpl))};
 	Atom la_atom{Lambda::alloc(s, tmpl.code, tmpl.arity, tmpl.n_locals, op->n_captures)};
 	Lambda* lambda{unbox<Lambda>(la_atom)};
+	OP_make_closure_capture* caps{reinterpret_cast<OP_make_closure_capture*>(pc)};
+	pc += clo_capture_words(op->n_captures);
 	for (uint16_t capture{0}; capture < op->n_captures; ++capture)
 	{
-		OP_make_closure_capture* cap{reinterpret_cast<OP_make_closure_capture*>(pc)};
-		pc += sizeof(*cap);
-		CaptureSource source{static_cast<CaptureSource>(cap->src)};
+		CaptureSource source{static_cast<CaptureSource>(caps[capture].src)};
 		lambda->captures[capture] = source == CaptureSource::Local
-		                              ? frame_regs[cap->idx]
-		                              : frame->closure->captures[cap->idx];
+		                              ? frame_regs[caps[capture].idx]
+		                              : frame->closure->captures[caps[capture].idx];
 	}
 	frame_regs[op->dst] = la_atom;
 	DISPATCH();
@@ -1978,7 +2010,7 @@ template <auto Op, typename Instr, bool WriteI0 = false>
 JET_PRESERVE_NONE static void op_binop_rr_impl(VM_OP_PARAMS)
 {
 	auto* op{reinterpret_cast<Instr*>(pc)};
-	pc += sizeof(*op);
+	pc += op_words<Instr>();
 	if constexpr (WriteI0)
 	{
 		i0 = Op(s, frame_regs[op->a], frame_regs[op->b]);
@@ -1995,7 +2027,7 @@ template <auto Op, typename Instr>
 JET_PRESERVE_NONE static void op_binop_ri0_impl(VM_OP_PARAMS)
 {
 	auto* op{reinterpret_cast<Instr*>(pc)};
-	pc += sizeof(*op);
+	pc += op_words<Instr>();
 	frame_regs[op->dst] = Op(s, frame_regs[op->a], i0);
 	DISPATCH();
 }
@@ -2004,7 +2036,7 @@ template <auto Op, typename Instr, bool WriteI0 = false>
 JET_PRESERVE_NONE static void op_binop_ri_impl(VM_OP_PARAMS)
 {
 	auto* op{reinterpret_cast<Instr*>(pc)};
-	pc += sizeof(*op);
+	pc += op_words<Instr>();
 	if constexpr (WriteI0)
 	{
 		i0 = Op(s, frame_regs[op->a], Atom::from_bits(op->imm));
@@ -2021,7 +2053,7 @@ template <ShiftDir dir>
 JET_PRESERVE_NONE static void op_ashi_immediate(VM_OP_PARAMS)
 {
 	OP_ashi* operands{reinterpret_cast<OP_ashi*>(pc)};
-	pc += sizeof(*operands);
+	pc += op_words<OP_ashi>();
 	Atom lhs{frame_regs[operands->a]};
 	if (!is_type<jet::Type::Number>(lhs) || !std::isfinite(unbox<Number>(lhs))) [[unlikely]]
 	{
@@ -2051,7 +2083,7 @@ static VmOp ashi_handler(ImmPrep direction)
 JET_PRESERVE_NONE static void op_bandi_immediate(VM_OP_PARAMS)
 {
 	OP_bandi* operands{reinterpret_cast<OP_bandi*>(pc)};
-	pc += sizeof(*operands);
+	pc += op_words<OP_bandi>();
 	Atom lhs{frame_regs[operands->a]};
 	if (!is_type<jet::Type::Number>(lhs) || !std::isfinite(unbox<Number>(lhs))) [[unlikely]]
 	{
@@ -2179,7 +2211,7 @@ JET_PRESERVE_NONE static void op_unboxed_float(VM_OP_PARAMS)
 	constexpr bool check_right{!addressing.right_unboxed && !unboxed_float_unary(op) && !addressing.imm};
 	static_assert(!prepared_imm || addressing.imm);
 	OP_unboxed_float* operands{reinterpret_cast<OP_unboxed_float*>(pc)};
-	pc += sizeof(*operands);
+	pc += op_words<OP_unboxed_float>();
 
 	double left{unboxed_float};
 	double right{unboxed_float};
@@ -2589,7 +2621,7 @@ JET_PRESERVE_NONE static void op_if_impl(VM_OP_PARAMS)
 		}
 		branch_taken = !is_true(Op(s, frame_regs[op->a], rhs));
 	}
-	pc += sizeof(*op) + (branch_taken ? op->size : 0);
+	pc += op_words<Instr>() + (branch_taken ? op->size : 0);
 	DISPATCH();
 }
 
@@ -2638,8 +2670,7 @@ JET_PRESERVE_NONE static void op_hlt(VM_OP_PARAMS)
 JET_PRESERVE_NONE static void op_skp(VM_OP_PARAMS)
 {
 	OP_skp* op{reinterpret_cast<OP_skp*>(pc)};
-	pc += sizeof(*op);
-	pc += op->size;
+	pc += op_words<OP_skp>() + op->size;
 	DISPATCH();
 }
 
@@ -2666,7 +2697,7 @@ JET_PRESERVE_NONE static void op_call_impl(VM_OP_PARAMS)
 {
 	JET_GC_CHECK();
 	OP_c* op{reinterpret_cast<OP_c*>(pc)};
-	pc += sizeof(*op);
+	pc += op_words<OP_c>();
 	callee = frame_regs[op->callee];
 	JET_CALL_WINDOW(op->w, op->nargs);
 	JET_MUSTTAIL return op_call_slow<tail>(VM_OP_ARGS);
@@ -2679,7 +2710,7 @@ JET_PRESERVE_NONE static void op_rst(VM_OP_PARAMS)
 {
 	JET_GC_CHECK();
 	OP_rst* op{reinterpret_cast<OP_rst*>(pc)};
-	pc += sizeof(*op);
+	pc += op_words<OP_rst>();
 	JET_DIE_UNLESS(&s, is_type<jet::Type::StructType>(Escape::type_atom), "escape type is not initialized");
 	StructType* type{unbox<StructType>(Escape::type_atom)};
 	void* mem{s.gc.alloc(s, sizeof(Escape), jet_tag::struct_, type->destructor_id())};
@@ -2687,10 +2718,9 @@ JET_PRESERVE_NONE static void op_rst(VM_OP_PARAMS)
 	uint16_t result_reg{static_cast<uint16_t>(op->w + 1)};
 	Escape* escape{new (mem) Escape{type, pc, s.running.back(), s.host_token, n_frames, result_reg}};
 	VmOp retx{dispatch_table[static_cast<int>(Opcode::retx)]};
-	Struct* operand{escape};
-	std::memcpy(escape->retk_code, &retx, sizeof(retx));
-	escape->retk_code[VM_OP_SLOT_SIZE] = static_cast<uint8_t>(Opcode::retx);
-	std::memcpy(escape->retk_code + OPCODE_SIZE, &operand, sizeof(operand));
+	escape->retk_code[0] = std::bit_cast<uint64_t>(retx);
+	OP_retx retx_op{escape};
+	std::memcpy(escape->retk_code + OPCODE_WORDS, &retx_op, sizeof(retx_op));
 
 	Atom* window{frame_regs + op->w};
 	callee = window[1];
@@ -2710,7 +2740,7 @@ JET_PRESERVE_NONE static void op_coro(VM_OP_PARAMS)
 {
 	JET_GC_CHECK();
 	OP_coro* op{reinterpret_cast<OP_coro*>(pc)};
-	pc += sizeof(*op);
+	pc += op_words<OP_coro>();
 	JET_DIE_UNLESS(&s, is_type<jet::Type::StructType>(Coro::type_atom), "coroutine type is not initialized");
 
 	Atom body{frame_regs[op->w + 1]};
@@ -2787,9 +2817,7 @@ JET_PRESERVE_NONE static void op_retn(VM_OP_PARAMS)
 
 JET_PRESERVE_NONE static void op_retx(VM_OP_PARAMS)
 {
-	Struct* operand{nullptr};
-	std::memcpy(&operand, pc, sizeof(operand));
-	Escape* escape{static_cast<Escape*>(operand)};
+	Escape* escape{static_cast<Escape*>(reinterpret_cast<OP_retx*>(pc)->escape)};
 	frame->code = escape->resume_pc;
 	pc = escape->resume_pc;
 	DISPATCH();
@@ -2821,7 +2849,7 @@ JET_PRESERVE_NONE static void op_app(VM_OP_PARAMS)
 {
 	JET_GC_CHECK();
 	OP_app* op{reinterpret_cast<OP_app*>(pc)};
-	pc += sizeof(*op);
+	pc += op_words<OP_app>();
 	callee = frame_regs[op->w];
 	Atom args_list{frame_regs[op->w + 1]};
 	args = frame_regs + op->w;
@@ -2893,7 +2921,7 @@ JET_NOINLINE JET_PRESERVE_NONE static void op_call_slot_slow(VM_OP_PARAMS)
 		op->ic_code = std::bit_cast<uint64_t>(stub);
 		fast = op_call_slot_impl<N, tail, CalleeKind::Stub, Instr>;
 	}
-	std::memcpy(reinterpret_cast<Code*>(op) - OPCODE_SIZE, &fast, sizeof(fast));
+	*(reinterpret_cast<Code*>(op) - 1) = std::bit_cast<uint64_t>(fast);
 	JET_MUSTTAIL return fast(VM_OP_ARGS);
 }
 
@@ -2936,7 +2964,7 @@ JET_PRESERVE_NONE static void op_call_slot_impl(VM_OP_PARAMS)
 		op->ic_atom = current.bits;
 	}
 
-	pc += sizeof(*op);
+	pc += op_words<Instr>();
 	callee = Atom::from_bits(op->ic_atom);
 	JET_CALL_WINDOW(op->w, op->nargs);
 	if constexpr (kind == CalleeKind::Lambda)
@@ -2977,7 +3005,7 @@ JET_NOINLINE JET_PRESERVE_NONE static void op_call_atom_slow(VM_OP_PARAMS)
 		op->ic_code = std::bit_cast<uint64_t>(stub);
 		fast = op_call_atom_impl<N, tail, source, CalleeKind::Stub, Instr>;
 	}
-	std::memcpy(reinterpret_cast<Code*>(op) - OPCODE_SIZE, &fast, sizeof(fast));
+	*(reinterpret_cast<Code*>(op) - 1) = std::bit_cast<uint64_t>(fast);
 	JET_MUSTTAIL return fast(VM_OP_ARGS);
 }
 
@@ -3025,7 +3053,7 @@ JET_PRESERVE_NONE static void op_call_atom_impl(VM_OP_PARAMS)
 		op->ic_atom = current.bits;
 	}
 
-	pc += sizeof(*op);
+	pc += op_words<Instr>();
 	callee = current;
 	JET_CALL_WINDOW(op->w, op->nargs);
 	if constexpr (kind == CalleeKind::Lambda)
@@ -3040,7 +3068,7 @@ JET_PRESERVE_NONE static void op_call_self_fast(VM_OP_PARAMS)
 {
 	JET_GC_CHECK();
 	OP_cs* op{reinterpret_cast<OP_cs*>(pc)};
-	pc += sizeof(*op);
+	pc += op_words<OP_cs>();
 	callee = Atom::make_tagged(jet_tag::procedure, frame->closure);
 	JET_CALL_WINDOW(op->w, op->nargs);
 	JET_MUSTTAIL return op_enter_lambda_fast<CallTail::No>(VM_OP_ARGS);
@@ -3052,11 +3080,11 @@ JET_NOINLINE JET_PRESERVE_NONE static void op_call_self_impl(VM_OP_PARAMS)
 	JET_GC_CHECK();
 	JET_PROFILE_MISS(0, 0);
 	OP_cs* op{reinterpret_cast<OP_cs*>(pc)};
-	frame->code = pc + sizeof(*op);
+	frame->code = pc + op_words<OP_cs>();
 	check_arity(s, frame->closure->arity, op->nargs);
 	VmOp fast{op_call_self_fast};
-	std::memcpy(pc - OPCODE_SIZE, &fast, sizeof(fast));
-	pc += sizeof(*op);
+	pc[-1] = std::bit_cast<uint64_t>(fast);
+	pc += op_words<OP_cs>();
 	callee = Atom::make_tagged(jet_tag::procedure, frame->closure);
 	JET_CALL_WINDOW(op->w, op->nargs);
 	JET_MUSTTAIL return op_enter_lambda_fast<CallTail::No>(VM_OP_ARGS);
@@ -3123,8 +3151,7 @@ JET_REPLICATE(X, cs)
 	vm.n_constants = n_constants;
 
 	VmOp halt_handler{dispatch_table[static_cast<int>(Opcode::hlt)]};
-	std::memcpy(vm.halt_code, &halt_handler, sizeof(halt_handler));
-	vm.halt_code[VM_OP_SLOT_SIZE] = static_cast<uint8_t>(Opcode::hlt);
+	vm.halt_code[0] = std::bit_cast<uint64_t>(halt_handler);
 	vm.frames.push({vm.halt_code, nullptr, 0, initial_stack_size});
 	vm.frames.push(init_frame);
 
@@ -3140,9 +3167,8 @@ JET_REPLICATE(X, cs)
 	Frame* frame{&vm.frames.back()};
 	Code* pc{frame->code};
 	Atom* stack_top{vm.stack_top};
-	VmOp handler{decode_op(pc)};
-	pc += OPCODE_SIZE;
-	JET_PROFILE_OP(pc - OPCODE_SIZE);
+	VmOp handler{std::bit_cast<VmOp>(*pc++)};
+	JET_PROFILE_OP(pc - 1);
 	JET_TRACE_STEP(vm, frame, pc, stack_top);
 	handler(vm, frame, pc, stack_top, Atom{}, nullptr, vm.stack_base, vm.stack_base + frame->base, Atom{}, 0.0);
 
@@ -3201,8 +3227,7 @@ namespace
 			auto&& build_return_code = [](Code* buffer, Opcode opcode)
 			{
 				VmOp handler{dispatch_table[static_cast<int>(opcode)]};
-				std::memcpy(buffer, &handler, sizeof(handler));
-				buffer[VM_OP_SLOT_SIZE] = static_cast<uint8_t>(opcode);
+				buffer[0] = std::bit_cast<uint64_t>(handler);
 			};
 			build_return_code(g_retc_code, Opcode::retr);
 			build_return_code(g_retu_code, Opcode::retn);

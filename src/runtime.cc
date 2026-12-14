@@ -1855,7 +1855,7 @@ struct SchemeStructAccess
 		}
 		i0 = load_scheme_field(instance, op->cached_index);
 		frame_regs[op->dst] = i0;
-		pc += sizeof(*op);
+		pc += op_words<Instr>();
 		DISPATCH();
 	}
 
@@ -1887,7 +1887,7 @@ struct SchemeStructAccess
 			i0 = field_miss_value<miss>(op, frame_regs);
 			frame_regs[op->dst] = i0;
 		}
-		pc += sizeof(*op);
+		pc += op_words<Instr>();
 		DISPATCH();
 	}
 
@@ -1913,7 +1913,7 @@ struct SchemeStructAccess
 			JET_MUSTTAIL return die_scheme_field<FieldAccess::Store, addr, Instr>(VM_OP_ARGS);
 		}
 		store_scheme_field(instance, op->cached_index, field_val<addr>(op, frame_regs, i0, unboxed_float));
-		pc += sizeof(*op);
+		pc += op_words<Instr>();
 		DISPATCH();
 	}
 };
@@ -2496,7 +2496,7 @@ struct HashSetAccess
 		HashSet* set{static_cast<HashSet*>(unbox<Struct>(field_obj<addr>(op, frame_regs, i0)))};
 		i0 = hashset_lookup(s, set, field_key<addr>(op, frame_regs, i0, unboxed_float));
 		frame_regs[op->dst] = i0;
-		pc += sizeof(*op);
+		pc += op_words<Instr>();
 		DISPATCH();
 	}
 
@@ -2524,7 +2524,7 @@ struct HashSetAccess
 		HashSet* set{static_cast<HashSet*>(unbox<Struct>(field_obj<addr>(op, frame_regs, i0)))};
 		hashset_insert(s, set, field_key<addr>(op, frame_regs, i0, unboxed_float),
 		               field_val<addr>(op, frame_regs, i0, unboxed_float));
-		pc += sizeof(*op);
+		pc += op_words<Instr>();
 		DISPATCH();
 	}
 };
@@ -2562,7 +2562,7 @@ struct HashMapAccess
 		HashMap* map{static_cast<HashMap*>(unbox<Struct>(field_obj<addr>(op, frame_regs, i0)))};
 		i0 = hashmap_lookup(s, map, field_key<addr>(op, frame_regs, i0, unboxed_float));
 		frame_regs[op->dst] = i0;
-		pc += sizeof(*op);
+		pc += op_words<Instr>();
 		DISPATCH();
 	}
 
@@ -2587,7 +2587,7 @@ struct HashMapAccess
 		HashMap* map{static_cast<HashMap*>(unbox<Struct>(field_obj<addr>(op, frame_regs, i0)))};
 		hashmap_insert(s, map, field_key<addr>(op, frame_regs, i0, unboxed_float),
 		               field_val<addr>(op, frame_regs, i0, unboxed_float));
-		pc += sizeof(*op);
+		pc += op_words<Instr>();
 		DISPATCH();
 	}
 };

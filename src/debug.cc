@@ -242,27 +242,38 @@ void Profile::bind(std::string_view name, Atom atom)
 	}
 }
 
-void Profile::prepare(const VmState& state, const Code* code, size_t size)
+void Profile::prepare(const VmState& state, const Code* code, size_t n_words)
 {
 	stop();
-	code_begin = reinterpret_cast<uintptr_t>(code);
-	code_size = size;
-	site_index.resize(size / OPCODE_SIZE + 1);
+	code_begin = code;
+	code_words = n_words;
+	site_index.assign(n_words, 0);
 	sites.clear();
 	for (auto&& [owner, debug] : state.debug.code)
 	{
 		for (size_t offset = 0; offset < debug.code_size;)
 		{
 			const Code* instruction{owner + offset};
-			uint8_t op{instruction[OPCODE_SIZE - 1]};
-			// Instruction starts are at least OPCODE_SIZE bytes apart.
-			size_t index{static_cast<size_t>(instruction - code) / OPCODE_SIZE};
+			uint8_t op{static_cast<uint8_t>(*instruction)};
+			size_t index{static_cast<size_t>(instruction - code)};
 			JET_DIE_WHEN(nullptr, sites.size() >= UINT32_MAX, "too many profile sites");
 			site_index[index] = static_cast<uint32_t>(sites.size());
 			sites.push_back({owner, offset, op});
-			offset += opcode_step(op, instruction + OPCODE_SIZE);
+			offset += opcode_step(op, instruction + OPCODE_WORDS);
 		}
 	}
+}
+
+void Profile::op_trampoline(const Code* instruction)
+{
+	uint8_t op{vm_trampoline_opcode(profile_vm, instruction)};
+	if (context.linked)
+	{
+		++pair_after[context.op][op];
+	}
+	++op_counts[op];
+	context = {.op = op, .linked = true};
+	select(&op_samples[op]);
 }
 
 static std::string profile_location(const VmState& state, const Code* owner, size_t offset)
@@ -279,7 +290,7 @@ static std::string profile_location(const VmState& state, const Code* owner, siz
 	{
 		name = owner == state.toplevel_code ? "<toplevel>" : "<lambda>";
 	}
-	size_t address{reinterpret_cast<uintptr_t>(owner) - g_profile.code_begin};
+	size_t address{static_cast<size_t>(owner - g_profile.code_begin)};
 	return location + " " + name + "@" + std::to_string(address) + "+" + std::to_string(offset);
 }
 
@@ -691,7 +702,9 @@ void trace_step(VmState& s, Frame*, Code* pc, Atom* stack_top)
 		}
 		return result;
 	};
-	uint8_t op = pc[-1];
+	const Code* inst{pc - 1};
+	std::optional<size_t> word_off{code_word_index(s.debug.trace_code_begin, s.debug.trace_ops.size(), inst)};
+	uint8_t op{word_off ? s.debug.trace_ops[*word_off] : vm_trampoline_opcode(&s, inst)};
 	print(stderr, "[d={} sp={}] {}", s.frames.size(), stack_top - s.stack_base, opcode_name(op));
 	disasm_args(stderr, op, pc);
 
@@ -713,8 +726,8 @@ namespace
 	struct LambdaBlock
 	{
 		uint32_t pool_idx;
-		Code* code;
-		size_t size;
+		uint64_t code_word_off;
+		uint64_t code_words;
 		size_t arity;
 		bool is_n_ary;
 		uint16_t n_locals;
@@ -737,20 +750,20 @@ namespace
 		print(out, "  ; {}:{}", file, line->line);
 	}
 
-	void disasm_code_block(FILE* out, Code* start, size_t size,
+	void disasm_code_block(FILE* out, Code* start, size_t n_words,
 	                       const LambdaDebug& dbg,
 	                       const std::vector<std::string>& files)
 	{
 		Code* p = start;
-		Code* end = start + size;
+		Code* end = start + n_words;
 		while (p < end)
 		{
 			size_t off = static_cast<size_t>(p - start);
-			uint8_t tag = p[VM_OP_SLOT_SIZE];
-			Code* operand = p + OPCODE_SIZE;
+			uint8_t tag = static_cast<uint8_t>(*p);
+			Code* operand = p + OPCODE_WORDS;
 			print(out, "  {:04}  {}", off, opcode_name(tag));
 			disasm_args(out, tag, operand);
-			print_source_loc(out, dbg, files, off, size);
+			print_source_loc(out, dbg, files, off, n_words);
 			std::fputc('\n', out);
 			p += opcode_step(tag, operand);
 		}
@@ -773,7 +786,7 @@ namespace
 		return "?";
 	}
 
-	Code* disasm_pool_entry(FILE* out, Code* p, uint32_t idx, std::vector<LambdaBlock>& lambdas)
+	const uint8_t* disasm_pool_entry(FILE* out, const uint8_t* p, uint32_t idx, std::vector<LambdaBlock>& lambdas)
 	{
 		ConstTag tag = static_cast<ConstTag>(*p++);
 		print(out, "  [{:4}] {:<10} ", idx, const_tag_name(tag));
@@ -825,18 +838,17 @@ namespace
 				PoolLambda entry;
 				std::memcpy(&entry, p, sizeof(entry));
 				p += sizeof(entry);
-				Code* code = p;
-				const char* name = reinterpret_cast<const char*>(code + entry.code_size);
-				print(out, "arity={}{} n_locals={} code_size={}", entry.is_n_ary ? "n-ary≥" : "",
-				      entry.arity, entry.n_locals, entry.code_size);
+				const char* name = reinterpret_cast<const char*>(p);
+				print(out, "arity={}{} n_locals={} code_words={}", entry.is_n_ary ? "n-ary≥" : "",
+				      entry.arity, entry.n_locals, entry.code_words);
 				if (*name)
 				{
 					print(out, " name=\"{}\"", name);
 				}
 				std::fputc('\n', out);
 				lambdas.push_back(
-					{idx, code, entry.code_size, entry.arity, entry.is_n_ary != 0, entry.n_locals, name});
-				return code + entry.code_size + std::strlen(name) + 1;
+					{idx, entry.code_word_off, entry.code_words, entry.arity, entry.is_n_ary != 0, entry.n_locals, name});
+				return p + std::strlen(name) + 1;
 			}
 		}
 		return p;
@@ -844,58 +856,53 @@ namespace
 
 }
 
-void disassemble(FILE* out, Code* bc, size_t bc_size)
+void disassemble(FILE* out, const uint8_t* bc, size_t bc_size)
 {
-	Code* p = bc;
-	Code* end = bc + bc_size;
+	BytecodeLayout layout{parse_bytecode_layout(nullptr, bc, bc_size)};
+	const BytecodeHeader& header{layout.header};
+
 	std::vector<std::string> files;
 	std::vector<LambdaDebug> source_maps;
-	p = parse_debug_section(nullptr, p, end, files, source_maps);
-
-	auto require_bytes = [&](size_t n, const char* what)
-	{
-		JET_DIE_WHEN(nullptr, static_cast<size_t>(end - p) < n,
-		             "invalid bytecode: not enough bytes for {}", what);
-	};
-
-	uint32_t n_toplevel_slots, n_constants;
-	require_bytes(sizeof(n_toplevel_slots), "n_toplevel_slots");
-	std::memcpy(&n_toplevel_slots, p, sizeof(n_toplevel_slots));
-	p += sizeof(n_toplevel_slots);
-	require_bytes(sizeof(n_constants), "n_constants");
-	std::memcpy(&n_constants, p, sizeof(n_constants));
-	p += sizeof(n_constants);
+	parse_debug_section(nullptr, layout.debug_begin, layout.debug_end, files, source_maps);
 
 	print(out, "=== header ===\n");
-	print(out, "  n_toplevel_slots = {}\n", n_toplevel_slots);
-	print(out, "  n_constants      = {}\n\n", n_constants);
+	print(out, "  n_toplevel_slots = {}\n", header.n_toplevel_slots);
+	print(out, "  n_constants      = {}\n", header.n_constants);
+	print(out, "  code_words       = {}\n\n", header.code_words);
 
 	print(out, "=== pool ===\n");
+	const uint8_t* p = layout.pool_begin;
 	std::vector<LambdaBlock> lambdas;
-	for (uint32_t i = 0; i < n_constants; ++i)
+	for (uint32_t i = 0; i < header.n_constants; ++i)
 	{
 		p = disasm_pool_entry(out, p, i, lambdas);
 	}
+	JET_DIE_UNLESS(nullptr, p == layout.pool_end, "invalid bytecode: constant pool size mismatch");
 	std::fputc('\n', out);
 
 	JET_DIE_WHEN(nullptr, source_maps.size() != lambdas.size() + 1,
 	             "invalid debug section: table count {} does not match {} lambdas plus toplevel",
 	             source_maps.size(), lambdas.size());
-	size_t code_size = static_cast<size_t>(end - p);
-	print(out, "=== toplevel code ({} bytes) ===\n", code_size);
-	disasm_code_block(out, p, code_size, source_maps[lambdas.size()], files);
+
+	CodeImage image{layout.code_begin, static_cast<size_t>(header.code_words)};
+	print(out, "=== toplevel code ({} words) ===\n", header.toplevel_words);
+	disasm_code_block(out, image.words + header.toplevel_word_off, static_cast<size_t>(header.toplevel_words),
+	                  source_maps[lambdas.size()], files);
 
 	for (size_t li = 0; li < lambdas.size(); ++li)
 	{
 		const LambdaBlock& lb = lambdas[li];
+		JET_DIE_UNLESS(nullptr, code_range_valid(lb.code_word_off, lb.code_words, header.code_words),
+		               "invalid bytecode: lambda code range out of bounds");
 		std::fputc('\n', out);
 		print(out, "=== lambda [{}]", lb.pool_idx);
 		if (*lb.name)
 		{
 			print(out, " {}", lb.name);
 		}
-		print(out, " ({} bytes, arity={}{}, n_locals={}) ===\n", lb.size,
+		print(out, " ({} words, arity={}{}, n_locals={}) ===\n", lb.code_words,
 		      lb.is_n_ary ? "n-ary≥" : "", lb.arity, lb.n_locals);
-		disasm_code_block(out, lb.code, lb.size, source_maps[li], files);
+		disasm_code_block(out, image.words + lb.code_word_off, static_cast<size_t>(lb.code_words),
+		                  source_maps[li], files);
 	}
 }

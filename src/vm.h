@@ -358,8 +358,6 @@ struct Slot
 	}
 };
 
-using Code = uint8_t;
-
 enum class CaptureSource : uint8_t
 {
 	Local = 0,
@@ -399,12 +397,22 @@ struct PoolString
 {
 	uint32_t n_bytes; // string bytes follow
 };
+struct BytecodeHeader
+{
+	uint32_t n_toplevel_slots;
+	uint32_t n_constants;
+	uint64_t code_words;
+	uint64_t toplevel_word_off;
+	uint64_t toplevel_words;
+	uint64_t debug_offset;
+};
 struct PoolLambda
 {
 	uint8_t is_n_ary;
 	uint32_t arity; // exact parameter count; 0 when is_n_ary
 	uint16_t n_locals;
-	uint32_t code_size; // code bytes, then NUL-terminated name, follow
+	uint64_t code_word_off; // word offset into Code section
+	uint64_t code_words;    // word length in Code section; NUL-terminated name follows
 };
 #pragma pack(pop)
 
@@ -586,7 +594,13 @@ struct ProgramDebug
 {
 	std::vector<std::string> files{};
 	ankerl::unordered_dense::map<const Code*, LambdaDebug> code{};
+#ifdef JET_TRACE
+	const Code* trace_code_begin{};
+	std::vector<uint8_t> trace_ops{};
+#endif
 };
+
+uint8_t vm_trampoline_opcode(const VmState* vm, const Code* instruction);
 
 constexpr size_t STACK_CAPACITY{1 << 20};
 
@@ -611,7 +625,7 @@ struct VmState
 	InternedSymbols symbols{};
 	Stack<Frame> frames{};
 	std::unique_ptr<Atom[]> stack{new Atom[STACK_CAPACITY]};
-	Code halt_code[OPCODE_SIZE]{};
+	Code halt_code[OPCODE_WORDS]{};
 	Atom* stack_base{};
 	Atom* stack_end{};
 	Atom* stack_top{};
@@ -669,15 +683,7 @@ struct VmState
 	double unboxed_float
 using VmOp = void (*)(VM_OP_PARAMS) JET_PRESERVE_NONE;
 
-static_assert(sizeof(VmOp) == VM_OP_SLOT_SIZE);
-
-JET_ALWAYS_INLINE inline VmOp decode_op(const Code* code)
-{
-	VmOp op{nullptr};
-
-	std::memcpy(&op, code, sizeof(op));
-	return op;
-}
+static_assert(sizeof(VmOp) == sizeof(Code));
 
 #define VM_OP_ARGS s, frame, pc, stack_top, callee, args, stack_base, frame_regs, i0, unboxed_float
 
@@ -710,9 +716,8 @@ extern ObjShape g_shape_by_tag[jet_tag::HEAP_END];
 #define DISPATCH()                                             \
 	do                                                            \
 	{                                                             \
-		VmOp handler{decode_op(pc)};                              \
-		pc += OPCODE_SIZE;                                        \
-		JET_PROFILE_OP(pc - OPCODE_SIZE);                         \
+		VmOp handler{std::bit_cast<VmOp>(*pc++)};                 \
+		JET_PROFILE_OP(pc - 1);                                   \
 		JET_TRACE_STEP(s, frame, pc, stack_top);                  \
 		JET_MUSTTAIL return handler(VM_OP_ARGS);                  \
 	} while (0)
@@ -737,44 +742,92 @@ extern ObjShape g_shape_by_tag[jet_tag::HEAP_END];
 
 Atom jet_enter_vm(VmState& vm, Atom proc, Atom* args, size_t n_args);
 
-struct LoadedProgram
-{
-	Code* code;
-	uint32_t n_toplevel_slots;
-	std::vector<Atom> constants;
-};
-
 struct CodeImage
 {
-	Code* bytes;
-	size_t size;
+	Code* words{};
+	size_t n_words{};
 
-	CodeImage(const Code* data, size_t n_bytes)
-		: bytes{static_cast<Code*>(checked_malloc(nullptr, n_bytes))}, size{n_bytes}
+	CodeImage() = default;
+	CodeImage(const uint8_t* data, size_t word_count) : n_words{word_count}
 	{
-		std::memcpy(bytes, data, n_bytes);
+		size_t n_bytes{word_count * sizeof(Code)};
+		size_t alloc_bytes{(n_bytes + 63) & ~size_t{63}};
+		if (alloc_bytes == 0)
+		{
+			alloc_bytes = 64;
+		}
+		void* mem{nullptr};
+		int rc{posix_memalign(&mem, 64, alloc_bytes)};
+		JET_DIE_WHEN(nullptr, rc != 0 || mem == nullptr, "failed to allocate aligned CodeImage");
+		words = static_cast<Code*>(mem);
+		if (n_bytes != 0)
+		{
+			std::memcpy(words, data, n_bytes);
+		}
 	}
 	~CodeImage()
 	{
-		std::free(bytes);
+		std::free(words);
 	}
 
 	CodeImage(const CodeImage&) = delete;
 	CodeImage& operator=(const CodeImage&) = delete;
+	CodeImage(CodeImage&& other) noexcept : words{other.words}, n_words{other.n_words}
+	{
+		other.words = nullptr;
+		other.n_words = 0;
+	}
+	CodeImage& operator=(CodeImage&& other) noexcept
+	{
+		if (this != &other)
+		{
+			std::free(words);
+			words = other.words;
+			n_words = other.n_words;
+			other.words = nullptr;
+			other.n_words = 0;
+		}
+		return *this;
+	}
 };
 
-// Bytecode layout: [debug section][u32 n_toplevel_slots][u32 n_pool_entries][pool entries][toplevel code]
+struct LoadedProgram
+{
+	CodeImage image;
+	Code* code{};
+	uint32_t n_toplevel_slots{};
+	std::vector<Atom> constants;
+};
+
+struct BytecodeLayout
+{
+	BytecodeHeader header{};
+	const uint8_t* pool_begin{};
+	const uint8_t* pool_end{};
+	const uint8_t* code_begin{};
+	const uint8_t* debug_begin{};
+	const uint8_t* debug_end{};
+};
+
+constexpr bool code_range_valid(uint64_t off, uint64_t len, uint64_t total)
+{
+	return off <= total && len <= total - off;
+}
+
+BytecodeLayout parse_bytecode_layout(VmState* vm, const uint8_t* bytecode, size_t n_bytes);
+
+// Bytecode layout: [BytecodeHeader][constant pool][64B-aligned code section][debug section]
 // Debug source maps: lambda source maps in constant-pool order, toplevel source map last.
-Code* parse_debug_section(
+const uint8_t* parse_debug_section(
 	VmState* vm,
-	Code* position,
-	Code* end,
+	const uint8_t* position,
+	const uint8_t* end,
 	std::vector<std::string>& files,
 	std::vector<LambdaDebug>& source_maps);
 
 const Code* frame_code_start(const VmState& vm, const Frame& frame, const Code* instruction);
 
-LoadedProgram load_program(VmState& vm, Code* bytecode, size_t n_bytes);
+LoadedProgram load_program(VmState& vm, const uint8_t* bytecode, size_t n_bytes);
 
 inline Atom Lambda::alloc(VmState& vm, Code* code, Arity arity, uint16_t n_locals, uint16_t n_captures)
 {

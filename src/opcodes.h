@@ -13,6 +13,8 @@
 
 struct Struct;
 
+using Code = uint64_t;
+
 enum class UnboxedFloatMode : uint8_t
 {
 	Start,
@@ -27,17 +29,17 @@ enum class UnboxedFloatMode : uint8_t
 	StoreImm,
 };
 
-#pragma pack(push, 1)
-struct OP_unboxed_float
+struct alignas(8) OP_unboxed_float
 {
 	uint16_t dst;
 	uint16_t a;
+	UnboxedFloatMode mode;
 	// Register number for register modes; baked atom for constant modes.
 	// Loading valid ashf/bandf immediates replaces the atom with a pre-decoded mask/shift.
 	uint64_t b;
-	UnboxedFloatMode mode;
 };
-#pragma pack(pop)
+static_assert(sizeof(OP_unboxed_float) == 16);
+static_assert(alignof(OP_unboxed_float) == 8);
 
 enum class UnboxedFloatKind : uint8_t
 {
@@ -107,32 +109,60 @@ constexpr bool unboxed_float_valid(Opcode opcode, UnboxedFloatMode mode)
 	return false;
 }
 
-#pragma pack(push, 1)
-
 struct OP_make_closure_capture
 {
 	uint8_t src;
 	uint16_t idx;
 };
+static_assert(sizeof(OP_make_closure_capture) == 4);
 
-#pragma pack(pop)
+// Instruction header: 1 word holding the direct-threaded VmOp handler pointer.
+// Before load_program patches handlers, the low byte holds the Opcode enum.
+constexpr size_t OPCODE_WORDS = 1;
 
-// Instruction header: [handler ptr (VM_OP_SLOT_SIZE)][opcode tag (1B)].
-// Loader writes the handler over the zero-filled slot; the tag survives so
-// profile/trace can recover the opcode after direct threading.
-constexpr size_t VM_OP_SLOT_SIZE = 8;
-constexpr size_t OPCODE_SIZE = VM_OP_SLOT_SIZE + 1;
+template <typename Instr>
+constexpr size_t op_words()
+{
+	if constexpr (std::is_empty_v<Instr>)
+	{
+		return 0;
+	}
+	else
+	{
+		static_assert(sizeof(Instr) % sizeof(Code) == 0);
+		return sizeof(Instr) / sizeof(Code);
+	}
+}
 
-inline size_t opcode_step(uint8_t op, const uint8_t* operands)
+constexpr size_t clo_capture_words(uint16_t n_captures)
+{
+	return (static_cast<size_t>(n_captures) * sizeof(OP_make_closure_capture) + sizeof(Code) - 1) / sizeof(Code);
+}
+
+inline std::optional<size_t> code_word_index(const Code* begin, size_t n_words, const Code* ptr)
+{
+	if (begin == nullptr)
+	{
+		return std::nullopt;
+	}
+	uintptr_t byte_off{reinterpret_cast<uintptr_t>(ptr) - reinterpret_cast<uintptr_t>(begin)};
+	if (byte_off >= n_words * sizeof(Code))
+	{
+		return std::nullopt;
+	}
+	return byte_off / sizeof(Code);
+}
+
+inline size_t opcode_step(uint8_t op, const Code* operands)
 {
 	if (static_cast<Opcode>(op) == Opcode::clo)
 	{
 		const OP_clo* closure{reinterpret_cast<const OP_clo*>(operands)};
-		return OPCODE_SIZE + sizeof(OP_clo) + closure->n_captures * sizeof(OP_make_closure_capture);
+		return OPCODE_WORDS + op_words<OP_clo>() + clo_capture_words(closure->n_captures);
 	}
 
 	JET_DIE_UNLESS(nullptr, op < OPCODE_COUNT, "unknown opcode {}", op);
-	return OPCODE_SIZE + OPCODE_INFO[op].operand_size;
+	return OPCODE_WORDS + OPCODE_INFO[op].operand_words;
 }
 
 // A serialized 64-bit atom operand holds immediate atom bits, or — when it is

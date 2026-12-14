@@ -78,12 +78,12 @@ static Atom verify(VmState& state)
 static void test_samples()
 {
 	Profile profile;
-	Code instruction[OPCODE_SIZE]{};
-	instruction[OPCODE_SIZE - 1] = static_cast<uint8_t>(Opcode::ldi);
-	profile.code_begin = reinterpret_cast<uintptr_t>(instruction);
-	profile.code_size = sizeof(instruction);
+	Code instruction[OPCODE_WORDS]{static_cast<Code>(Opcode::ldi)};
+	uint8_t op{static_cast<uint8_t>(Opcode::ldi)};
+	profile.code_begin = instruction;
+	profile.code_words = OPCODE_WORDS;
 	profile.site_index = {0};
-	profile.sites.push_back({instruction, 0, instruction[OPCODE_SIZE - 1]});
+	profile.sites.push_back({instruction, 0, op});
 	SiteProfile& site{profile.sites.front()};
 	PrimitiveProfile primitive{"test"};
 
@@ -112,11 +112,10 @@ static void test_samples()
 	profile.sample();
 	JET_DIE_UNLESS(nullptr, site.work.samples == 2 && primitive.work.samples == 3
 	               && profile.host_calls.count == 1, "profile: host attribution");
-	uint8_t op{instruction[OPCODE_SIZE - 1]};
 	JET_DIE_UNLESS(nullptr, profile.pair_after[op][op] == 0, "profile: entry has no incoming opcode pair");
 
-	Code first[OPCODE_SIZE]{};
-	Code second[OPCODE_SIZE]{};
+	Code first[OPCODE_WORDS]{};
+	Code second[OPCODE_WORDS]{};
 	profile.miss(0, 1, first);
 	profile.miss(1, 2, first);
 	profile.miss(2, 2, first);
@@ -141,11 +140,10 @@ static void test_samples()
 static void test_reset()
 {
 	Profile profile;
-	Code instruction[OPCODE_SIZE]{};
-	instruction[OPCODE_SIZE - 1] = static_cast<uint8_t>(Opcode::ldi);
-	uint8_t op{instruction[OPCODE_SIZE - 1]};
-	profile.code_begin = reinterpret_cast<uintptr_t>(instruction);
-	profile.code_size = sizeof(instruction);
+	Code instruction[OPCODE_WORDS]{static_cast<Code>(Opcode::ldi)};
+	uint8_t op{static_cast<uint8_t>(Opcode::ldi)};
+	profile.code_begin = instruction;
+	profile.code_words = OPCODE_WORDS;
 	profile.site_index = {0};
 	profile.sites.push_back({instruction, 0, op});
 	SiteProfile* site{&profile.sites.front()};
@@ -176,8 +174,8 @@ static void test_reset()
 		"profile: reset wall origin");
 	JET_DIE_UNLESS(
 		nullptr,
-		profile.code_begin == reinterpret_cast<uintptr_t>(instruction)
-			&& profile.code_size == sizeof(instruction) && profile.site_index == std::vector<uint32_t>{0}
+		profile.code_begin == instruction
+			&& profile.code_words == OPCODE_WORDS && profile.site_index == std::vector<uint32_t>{0}
 			&& &profile.sites.front() == site && site->owner == instruction && site->callee_code == instruction,
 		"profile: reset preserves site and cache metadata");
 	JET_DIE_UNLESS(

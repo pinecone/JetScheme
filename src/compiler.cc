@@ -6879,7 +6879,7 @@ namespace
 		size_t v_cut = 0;
 		size_t v_cself = 0;
 
-		static size_t encoded_size(const LirInst& inst)
+		static size_t encoded_words(const LirInst& inst)
 		{
 			if (inst.op == Opcode::loc)
 			{
@@ -6887,8 +6887,7 @@ namespace
 			}
 			if (inst.op == Opcode::clo)
 			{
-				return OPCODE_SIZE + sizeof(OP_clo) +
-							 inst.u.closure.n_captures * sizeof(OP_make_closure_capture);
+				return OPCODE_WORDS + op_words<OP_clo>() + clo_capture_words(inst.u.closure.n_captures);
 			}
 			return opcode_step(static_cast<uint8_t>(inst.op), nullptr);
 		}
@@ -6900,9 +6899,14 @@ namespace
 		}
 
 		template <typename T>
-		void emit_operand(Bytecode& bc, T& val)
+		void emit_operand(std::vector<Code>& bc, const T& val)
 		{
-			emit_raw(bc, &val, sizeof(T));
+			if constexpr (!std::is_empty_v<T>)
+			{
+				size_t at = bc.size();
+				bc.resize(at + op_words<T>());
+				std::memcpy(bc.data() + at, &val, sizeof(T));
+			}
 		}
 
 		void debug_section(SourceMaps& source_maps, Bytecode& out)
@@ -6957,14 +6961,12 @@ namespace
 			}
 		}
 
-		void emit_opcode(Bytecode& bc, Opcode op)
+		void emit_opcode(std::vector<Code>& bc, Opcode op)
 		{
-			size_t at = bc.size();
-			bc.resize(at + OPCODE_SIZE);
-			bc[at + VM_OP_SLOT_SIZE] = static_cast<uint8_t>(op);
+			bc.push_back(static_cast<Code>(op));
 		}
 
-		void emit_replicated(Bytecode& bc, Opcode base, size_t& counter)
+		void emit_replicated(std::vector<Code>& bc, Opcode base, size_t& counter)
 		{
 			int offset = static_cast<int>(counter++ % JET_REPLICATE_N);
 			emit_opcode(bc, static_cast<Opcode>(static_cast<int>(base) + offset));
@@ -6977,21 +6979,29 @@ namespace
 			return it->second;
 		}
 
-		std::vector<LambdaDebug::Line> fill_lambda_entry(uint16_t slot)
+		std::vector<LambdaDebug::Line> fill_lambda_entry(uint16_t slot, std::vector<Code>& code_section)
 		{
-			// Pool entry: [tag=Lambda][PoolLambda header][bytes...][name\0]
+			// Pool entry: [tag=Lambda][PoolLambda header][name\0]
+			// Lambda code is appended to code_section on a 64-byte (8-word) boundary.
 			LirLambda& L = prog.lambdas[static_cast<uint32_t>(prog.pool_to_lambda[slot])];
 			std::vector<LambdaDebug::Line> lines;
-			Bytecode body = emit_code(L, lines);
+			std::vector<Code> body = emit_code(L, lines);
+
+			while (code_section.size() % 8 != 0)
+			{
+				code_section.push_back(0);
+			}
+			uint64_t code_word_off = code_section.size();
+			code_section.insert(code_section.end(), body.begin(), body.end());
 
 			PoolLambda header{static_cast<uint8_t>(L.is_variadic),
 												L.is_variadic ? 0 : narrow_or_die<uint32_t>(db, L.loc, L.n_params),
 												narrow_or_die<uint16_t>(db, L.loc, L.frame_regs()),
-												narrow_or_die<uint32_t>(db, L.loc, body.size())};
+												code_word_off,
+												static_cast<uint64_t>(body.size())};
 			std::string entry;
 			entry.push_back(static_cast<char>(ConstTag::Lambda));
 			entry.append(reinterpret_cast<char*>(&header), sizeof(header));
-			entry.append(reinterpret_cast<char*>(body.data()), header.code_size);
 			if (!L.lambda_name.empty())
 			{
 				entry.append(L.lambda_name.data(), L.lambda_name.size());
@@ -7001,7 +7011,7 @@ namespace
 			return lines;
 		}
 
-		Bytecode emit_code(LirLambda& L, std::vector<LambdaDebug::Line>& lines)
+		std::vector<Code> emit_code(LirLambda& L, std::vector<LambdaDebug::Line>& lines)
 		{
 			size_t write = 0;
 			for (size_t read = 0; read < L.code.size(); ++read)
@@ -7150,11 +7160,12 @@ namespace
 						lines.push_back({static_cast<uint32_t>(off), static_cast<uint32_t>(i.loc.line),
 														 last_file});
 					}
-					off += encoded_size(i);
+					off += encoded_words(i);
 				}
 			}
 
-			Bytecode bc;
+			std::vector<Code> bc;
+			bc.reserve(off);
 			for (LirInst& i : L.code)
 			{
 				emit_inst(bc, L, i, label_pos);
@@ -7162,7 +7173,7 @@ namespace
 			return bc;
 		}
 
-		void emit_inst(Bytecode& bc, LirLambda& L, LirInst& i,
+		void emit_inst(std::vector<Code>& bc, LirLambda& L, LirInst& i,
 									 std::unordered_map<uint32_t, size_t>& label_pos)
 		{
 			auto&& emit_load = [&]<typename Instr>()
@@ -7210,15 +7221,21 @@ namespace
 			auto&& emit_comparison = [&]<typename Instr>()
 			{
 				emit_opcode(bc, i.op);
-				Instr op{i.u.if_cmp.lhs, i.u.if_cmp.rhs, narrow_or_die<uint32_t>(db, i.loc,
-					label_target(i.loc, label_pos, i.u.if_cmp.id) - (bc.size() + sizeof(Instr)))};
+				Instr op{};
+				op.a = i.u.if_cmp.lhs;
+				op.b = i.u.if_cmp.rhs;
+				op.size = narrow_or_die<uint32_t>(db, i.loc,
+					label_target(i.loc, label_pos, i.u.if_cmp.id) - (bc.size() + op_words<Instr>()));
 				emit_operand(bc, op);
 			};
 			auto&& emit_comparison_imm = [&]<typename Instr>()
 			{
 				emit_opcode(bc, i.op);
-				Instr op{i.u.if_cmp_imm.lhs, i.u.if_cmp_imm.imm, narrow_or_die<uint32_t>(db, i.loc,
-					label_target(i.loc, label_pos, i.u.if_cmp_imm.id) - (bc.size() + sizeof(Instr)))};
+				Instr op{};
+				op.a = i.u.if_cmp_imm.lhs;
+				op.size = narrow_or_die<uint32_t>(db, i.loc,
+					label_target(i.loc, label_pos, i.u.if_cmp_imm.id) - (bc.size() + op_words<Instr>()));
+				op.imm = i.u.if_cmp_imm.imm;
 				emit_operand(bc, op);
 			};
 			auto&& emit_call_slot = [&]<typename Instr>(size_t& counter)
@@ -7304,12 +7321,17 @@ namespace
 					emit_opcode(bc, Opcode::clo);
 					OP_clo op{};
 					op.dst = i.u.closure.dst;
-					op.tmpl = pool_ref_bits(i.u.closure.pool_idx);
 					op.n_captures = i.u.closure.n_captures;
+					op.tmpl = pool_ref_bits(i.u.closure.pool_idx);
 					emit_operand(bc, op);
-					for (uint16_t c = 0; c < i.u.closure.n_captures; ++c)
+					if (i.u.closure.n_captures > 0)
 					{
-						emit_operand(bc, L.captures[static_cast<size_t>(i.u.closure.first_capture) + c]);
+						size_t at = bc.size();
+						bc.resize(at + clo_capture_words(i.u.closure.n_captures), 0);
+						std::memcpy(
+							bc.data() + at,
+							L.captures.data() + static_cast<size_t>(i.u.closure.first_capture),
+							static_cast<size_t>(i.u.closure.n_captures) * sizeof(OP_make_closure_capture));
 					}
 					break;
 				}
@@ -7386,7 +7408,7 @@ namespace
 					               || i.unboxed_float_mode == UnboxedFloatMode::StoreImm
 					               ? i.u.arith_imm.imm
 					               : i.u.arith.rhs;
-					OP_unboxed_float operands{i.u.arith.dst, i.u.arith.lhs, rhs, i.unboxed_float_mode};
+					OP_unboxed_float operands{.dst = i.u.arith.dst, .a = i.u.arith.lhs, .mode = i.unboxed_float_mode, .b = rhs};
 					emit_operand(bc, operands);
 					break;
 				}
@@ -7397,7 +7419,7 @@ namespace
 					OP_bn op{};
 					op.src = i.u.label.src;
 					op.size = narrow_or_die<uint32_t>(db, i.loc,
-						label_target(i.loc, label_pos, i.u.label.id) - (bc.size() + sizeof(OP_bn)));
+						label_target(i.loc, label_pos, i.u.label.id) - (bc.size() + op_words<OP_bn>()));
 					emit_operand(bc, op);
 					break;
 				}
@@ -7420,7 +7442,7 @@ namespace
 					emit_opcode(bc, Opcode::skp);
 					OP_skp op{};
 					op.size = narrow_or_die<uint32_t>(db, i.loc,
-						label_target(i.loc, label_pos, i.u.label.id) - (bc.size() + sizeof(OP_skp)));
+						label_target(i.loc, label_pos, i.u.label.id) - (bc.size() + op_words<OP_skp>()));
 					emit_operand(bc, op);
 					break;
 				}
@@ -7466,7 +7488,7 @@ namespace
 					op.cursor = i.u.iter.cursor;
 					op.dst = i.u.iter.dst0;
 					op.size = narrow_or_die<uint32_t>(db, i.loc,
-						label_target(i.loc, label_pos, i.u.iter.id) - (bc.size() + sizeof(OP_itn1)));
+						label_target(i.loc, label_pos, i.u.iter.id) - (bc.size() + op_words<OP_itn1>()));
 					emit_operand(bc, op);
 					break;
 				}
@@ -7479,7 +7501,7 @@ namespace
 					op.dst0 = i.u.iter.dst0;
 					op.dst1 = i.u.iter.dst1;
 					op.size = narrow_or_die<uint32_t>(db, i.loc,
-						label_target(i.loc, label_pos, i.u.iter.id) - (bc.size() + sizeof(OP_itn2)));
+						label_target(i.loc, label_pos, i.u.iter.id) - (bc.size() + op_words<OP_itn2>()));
 					emit_operand(bc, op);
 					break;
 				}
@@ -7681,31 +7703,41 @@ namespace
 		Bytecode emit()
 		{
 			std::vector<LambdaDebug::Line> toplevel_lines;
-			Bytecode code = emit_code(prog.lambdas[0], toplevel_lines);
+			std::vector<Code> toplevel_code = emit_code(prog.lambdas[0], toplevel_lines);
+			std::vector<Code> code_section;
 			SourceMaps source_maps;
 			for (size_t slot = 0; slot < prog.pool.size(); ++slot)
 			{
 				if (prog.pool_to_lambda[slot] >= 0)
 				{
-					source_maps.push_back(fill_lambda_entry(static_cast<uint16_t>(slot)));
+					source_maps.push_back(fill_lambda_entry(static_cast<uint16_t>(slot), code_section));
 				}
 			}
+			while (code_section.size() % 8 != 0)
+			{
+				code_section.push_back(0);
+			}
+			uint64_t toplevel_word_off = code_section.size();
+			code_section.insert(code_section.end(), toplevel_code.begin(), toplevel_code.end());
 			source_maps.push_back(std::move(toplevel_lines));
 
-			// [debug section][u32 n_toplevel_slots][u32 n_pool_entries][pool entries][toplevel code]
+			// [BytecodeHeader][pool entries][64B-aligned code section][debug section]
 			Bytecode out;
-			debug_section(source_maps, out);
-			uint32_t n_slots = narrow_or_die<uint32_t>(db, prog.lambdas[0].loc, prog.lambdas[0].frame_regs());
-			uint8_t* sp = reinterpret_cast<uint8_t*>(&n_slots);
-			out.insert(out.end(), sp, sp + sizeof(n_slots));
-			uint32_t pool_size = narrow_or_die<uint32_t>(db, prog.lambdas[0].loc, prog.pool.size());
-			uint8_t* buf = reinterpret_cast<uint8_t*>(&pool_size);
-			out.insert(out.end(), buf, buf + sizeof(pool_size));
+			BytecodeHeader header{};
+			header.n_toplevel_slots = narrow_or_die<uint32_t>(db, prog.lambdas[0].loc, prog.lambdas[0].frame_regs());
+			header.n_constants = narrow_or_die<uint32_t>(db, prog.lambdas[0].loc, prog.pool.size());
+			header.code_words = code_section.size();
+			header.toplevel_word_off = toplevel_word_off;
+			header.toplevel_words = toplevel_code.size();
+			emit_raw(out, &header, sizeof(header));
 			for (std::string& entry : prog.pool)
 			{
 				out.insert(out.end(), entry.begin(), entry.end());
 			}
-			out.insert(out.end(), code.begin(), code.end());
+			emit_raw(out, code_section.data(), code_section.size() * sizeof(Code));
+			header.debug_offset = out.size();
+			std::memcpy(out.data(), &header, sizeof(header));
+			debug_section(source_maps, out);
 			return out;
 		}
 	};

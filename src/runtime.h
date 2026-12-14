@@ -185,7 +185,7 @@ struct Escape : Struct
 
 	// One instruction, [handler][tag][Escape*], installed as the return address of
 	// frame n_frames - 1 for exactly as long as the extent lives.
-	Code retk_code[OPCODE_SIZE + sizeof(Struct*)];
+	Code retk_code[OPCODE_WORDS + op_words<OP_retx>()];
 
 	Escape(StructType* type_, Code* resume_pc_, Coro* owner_, uint64_t host_token_, uint32_t n_frames_,
 	       uint16_t dst_)
@@ -1304,7 +1304,7 @@ JET_NOINLINE JET_PRESERVE_NONE void op_field_load_miss(VM_OP_PARAMS)
 	Atom value = Access::load_or_hole(s, frame_regs[op->obj], field_key<addr>(op, frame_regs, i0, unboxed_float));
 	i0 = is_hole(value) ? field_miss_value<miss>(op, frame_regs) : value;
 	frame_regs[op->dst] = i0;
-	pc += sizeof(*op);
+	pc += op_words<Instr>();
 	DISPATCH();
 }
 
@@ -1314,7 +1314,7 @@ JET_NOINLINE JET_PRESERVE_NONE void op_field_hole_receiver(VM_OP_PARAMS)
 	Instr* op{reinterpret_cast<Instr*>(pc)};
 	i0 = field_miss_value<miss>(op, frame_regs);
 	frame_regs[op->dst] = i0;
-	pc += sizeof(*op);
+	pc += op_words<Instr>();
 	DISPATCH();
 }
 
@@ -1371,7 +1371,7 @@ JET_PRESERVE_NONE void op_field_impl(VM_OP_PARAMS)
 	                      : type_bits(object);
 	op->cached_index = FIELD_IC_NONE;
 	op->cached_key = FIELD_IC_NONE;
-	std::memcpy(pc - OPCODE_SIZE, &handler, sizeof(handler));
+	pc[-1] = std::bit_cast<uint64_t>(handler);
 	JET_MUSTTAIL return handler(VM_OP_ARGS);
 }
 
@@ -1401,7 +1401,7 @@ JET_PRESERVE_NONE void op_field_load_fast(VM_OP_PARAMS)
 			JET_MUSTTAIL return op_field_load_miss<Access, miss, addr, Instr>(VM_OP_ARGS);
 		}
 	}
-	pc += sizeof(*op);
+	pc += op_words<Instr>();
 	DISPATCH();
 }
 
@@ -1420,7 +1420,7 @@ JET_PRESERVE_NONE void op_field_store_fast(VM_OP_PARAMS)
 	{
 		JET_MUSTTAIL return Access::template op_store_slow<addr, Instr>(VM_OP_ARGS);
 	}
-	pc += sizeof(*op);
+	pc += op_words<Instr>();
 	DISPATCH();
 }
 

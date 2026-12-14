@@ -71,7 +71,7 @@ static Bytecode compile_source(
 	return compile(std::move(source), std::move(filename), flags, built_in_prelude);
 }
 
-[[noreturn]] static void execute_bytecode(const CodeImage& image, int script_argc, char* script_argv[])
+[[noreturn]] static void execute_bytecode(const Bytecode& bc, int script_argc, char* script_argv[])
 {
 	Env primitives_env;
 	VmState vm{.env = primitives_env};
@@ -80,7 +80,7 @@ static Bytecode compile_source(
 	init_modules(vm);
 	init_cmdline(vm, script_argc, script_argv);
 
-	LoadedProgram prog{load_program(vm, image.bytes, image.size)};
+	LoadedProgram prog{load_program(vm, bc.data(), bc.size())};
 
 	Frame frame{prog.code, nullptr, 0, prog.n_toplevel_slots};
 	eval(vm, frame, prog.constants.data(), prog.constants.size(), prog.n_toplevel_slots);
@@ -232,11 +232,9 @@ int main(int argc, char* argv[])
 		JET_DIE_UNLESS(nullptr, slurp_bytes(input_path, bc), "error: cannot read '{}'", input_path);
 	}
 
-	CodeImage image{bc.data(), bc.size()};
-
 	if (want_disasm)
 	{
-		disassemble(stdout, image.bytes, image.size);
+		disassemble(stdout, bc.data(), bc.size());
 		return 0;
 	}
 
@@ -248,7 +246,7 @@ int main(int argc, char* argv[])
 		{
 			shim.push_back(argv[i]);
 		}
-		execute_bytecode(image, static_cast<int>(shim.size()), shim.data());
+		execute_bytecode(bc, static_cast<int>(shim.size()), shim.data());
 	}
 
 	std::fwrite(bc.data(), 1, bc.size(), stdout);
