@@ -348,6 +348,7 @@
                      (cond ((eq? key 'escape) (dos:request-quit))
                            ((eq? key 'p) (set! subpixel-sprites? (not subpixel-sprites?)) (set! dirty? #t))
                            ((eq? key 'h) (set! horizon-haze? (not horizon-haze?)) (set! dirty? #t))
+                           ((eq? key 'g) (set! color-grade? (not color-grade?)) (set! dirty? #t))
                            ((eq? key 'f) (set! show-fps? (not show-fps?)) (set! dirty? #t))
                            ((eq? key 'space) (set! paused? (not paused?)) (set! accumulator 0.0))
                            ((and paused? (eq? key 'right)) (set! step? #t))

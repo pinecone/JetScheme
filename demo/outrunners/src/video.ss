@@ -9,7 +9,7 @@
   (struct 'RaceView '(art palette panorama panorama-bank background road sprites frame
                       turn animation fades fade-index lane-palette destination-fades palette-cycles timed-fades panorama-sprites published
                       tile-prio extra-rgb tile-rgba-cache
-                      pal-r pal-g pal-b pal-block-gen pal-source pal-offset pal-version pal-synced-version pal-gen
+                      pal-r pal-g pal-b pal-block-gen pal-source pal-offset pal-version pal-synced-version pal-gen pal-graded?
                       haze-pano haze-pal-gen haze-lr haze-lg haze-lb)))
 (include "panorama.ss")
 (define BackgroundScroll (struct 'BackgroundScroll '(x y)))
@@ -30,7 +30,7 @@
               (make-rgba-frame viewport) #f #f '() 0 #f '() '() '() '() #f
               (make-bytevector count 0) (make-bytevector 4 0) (hashmap)
               (make-bytevector 16384 0) (make-bytevector 16384 0) (make-bytevector 16384 0)
-              (make-vector 1024 0) #f 0 0 -1 0
+              (make-vector 1024 0) #f 0 0 -1 0 #f
               #f -1 0.0 0.0 0.0)))
 
 ;; Section is the header number, not the directory slot (31 aliases 30).
@@ -72,56 +72,81 @@
     (setf! view 'pal-version (+ (ref view 'pal-version) 1))
     (ref view 'palette)))
 
+(define color-grade? #t)
+
+;; 32-entry filmic S-curve for 5-bit RGB555 channels (full 0..1 range, richer toe, punchier highlights).
+(define grade-curve-32
+  (let ((table (make-vector 32 0.0)))
+    (let loop ((i 0))
+      (when (< i 32)
+        (let* ((x (/ i 31.0))
+               (s (* x x (- 3.0 (* 2.0 x)))))
+          (setf! table i (+ x (* 0.35 (- s x)))))
+        (loop (+ i 1))))
+    table))
+
 ;; Expand palette RAM + mixer offset into flat RGB bytevectors only when
-;; the palette vector, its mutation counter, or the mixer offset changed.
+;; the palette vector, its mutation counter, mixer offset, or grade toggle changed.
 ;; Bump per-16-color-block generation only for blocks whose RGB values changed.
 (define (sync-palette! view palette offset)
-  (unless (and (eq? palette (ref view 'pal-source))
-               (= offset (ref view 'pal-offset))
-               (= (ref view 'pal-version) (ref view 'pal-synced-version)))
-    (set! next-pal-gen (+ next-pal-gen 1))
-    (let ((pal-r (ref view 'pal-r)) (pal-g (ref view 'pal-g)) (pal-b (ref view 'pal-b))
-          (bgen (ref view 'pal-block-gen)) (gen next-pal-gen)
-          (sprite-changed? #f))
-      (let blocks ((b 0) (base 0))
-        (when (< b 1024)
-          (let ((changed? #f) (end (+ base 16)))
-            (if (zero? offset)
-                (let loop ((i base))
-                  (when (< i end)
-                    (let ((word (ref palette i)))
-                      (when word
-                        (let ((r (arithmetic-shift (bitwise-and word 31) 3))
-                              (g (arithmetic-shift (bitwise-and (arithmetic-shift word -5) 31) 3))
-                              (bl (arithmetic-shift (bitwise-and (arithmetic-shift word -10) 31) 3)))
-                          (when (or (not (= r (ref pal-r i)))
-                                    (not (= g (ref pal-g i)))
-                                    (not (= bl (ref pal-b i))))
-                            (setf! pal-r i r) (setf! pal-g i g) (setf! pal-b i bl)
-                            (set! changed? #t)))))
-                    (loop (+ i 1))))
-                (let loop ((i base))
-                  (when (< i end)
-                    (let ((word (ref palette i)))
-                      (when word
-                        (let ((r (arithmetic-shift (min 31 (max 0 (+ offset (bitwise-and word 31)))) 3))
-                              (g (arithmetic-shift (min 31 (max 0 (+ offset (bitwise-and (arithmetic-shift word -5) 31)))) 3))
-                              (bl (arithmetic-shift (min 31 (max 0 (+ offset (bitwise-and (arithmetic-shift word -10) 31)))) 3)))
-                          (when (or (not (= r (ref pal-r i)))
-                                    (not (= g (ref pal-g i)))
-                                    (not (= bl (ref pal-b i))))
-                            (setf! pal-r i r) (setf! pal-g i g) (setf! pal-b i bl)
-                            (set! changed? #t)))))
-                    (loop (+ i 1)))))
-            (when changed?
-              (setf! bgen b gen)
-              (when (< b 256) (set! sprite-changed? #t))))
-          (blocks (+ b 1) (+ base 16))))
-      (setf! view 'pal-source palette)
-      (setf! view 'pal-offset offset)
-      (setf! view 'pal-synced-version (ref view 'pal-version))
-      (when (or sprite-changed? (zero? (ref view 'pal-gen)))
-        (setf! view 'pal-gen gen)))))
+  (let ((graded? color-grade?))
+    (unless (and (eq? palette (ref view 'pal-source))
+                 (= offset (ref view 'pal-offset))
+                 (= (ref view 'pal-version) (ref view 'pal-synced-version))
+                 (eq? graded? (ref view 'pal-graded?)))
+      (set! next-pal-gen (+ next-pal-gen 1))
+      (let ((pal-r (ref view 'pal-r)) (pal-g (ref view 'pal-g)) (pal-b (ref view 'pal-b))
+            (bgen (ref view 'pal-block-gen)) (gen next-pal-gen)
+            (sprite-changed? #f))
+        (define (to-byte x) (min 255 (max 0 (floor (+ 0.5 (* 255.0 x))))))
+        (let blocks ((b 0) (base 0))
+          (when (< b 1024)
+            (let ((changed? #f) (end (+ base 16)))
+              (let loop ((i base))
+                (when (< i end)
+                  (let ((word (ref palette i)))
+                    (when word
+                      (let* ((r5 (if (zero? offset) (bitwise-and word 31)
+                                     (min 31 (max 0 (+ offset (bitwise-and word 31))))))
+                             (g5 (if (zero? offset) (bitwise-and (arithmetic-shift word -5) 31)
+                                     (min 31 (max 0 (+ offset (bitwise-and (arithmetic-shift word -5) 31))))))
+                             (b5 (if (zero? offset) (bitwise-and (arithmetic-shift word -10) 31)
+                                     (min 31 (max 0 (+ offset (bitwise-and (arithmetic-shift word -10) 31))))))
+                             (r 0) (g 0) (bl 0))
+                        (if graded?
+                            (let* ((cr (ref grade-curve-32 r5))
+                                   (cg (ref grade-curve-32 g5))
+                                   (cb (ref grade-curve-32 b5))
+                                   (l (+ (* 0.2126 cr) (* 0.7152 cg) (* 0.0722 cb)))
+                                   (sr (+ l (* 1.18 (- cr l))))
+                                   (sg (+ l (* 1.18 (- cg l))))
+                                   (sb (+ l (* 1.18 (- cb l))))
+                                   (il (- 1.0 l))
+                                   (sw (* 4.0 l il il))
+                                   (hw (* 4.0 l l il)))
+                              (set! r (to-byte (+ sr (* 0.065 hw) (* -0.035 sw))))
+                              (set! g (to-byte (+ sg (* 0.018 hw) (* -0.008 sw))))
+                              (set! bl (to-byte (+ sb (* -0.045 hw) (* 0.060 sw)))))
+                            (begin
+                              (set! r (arithmetic-shift r5 3))
+                              (set! g (arithmetic-shift g5 3))
+                              (set! bl (arithmetic-shift b5 3))))
+                        (when (or (not (= r (ref pal-r i)))
+                                  (not (= g (ref pal-g i)))
+                                  (not (= bl (ref pal-b i))))
+                          (setf! pal-r i r) (setf! pal-g i g) (setf! pal-b i bl)
+                          (set! changed? #t)))))
+                  (loop (+ i 1))))
+              (when changed?
+                (setf! bgen b gen)
+                (when (< b 256) (set! sprite-changed? #t))))
+            (blocks (+ b 1) (+ base 16))))
+        (setf! view 'pal-source palette)
+        (setf! view 'pal-offset offset)
+        (setf! view 'pal-synced-version (ref view 'pal-version))
+        (setf! view 'pal-graded? graded?)
+        (when (or sprite-changed? (zero? (ref view 'pal-gen)))
+          (setf! view 'pal-gen gen))))))
 
 ;; 0x17abb uses full yaw during the turn, quarter yaw otherwise.
 (define (background-scroll data yaw pitch origin limit turning?)

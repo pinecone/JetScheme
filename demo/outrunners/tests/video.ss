@@ -4,6 +4,7 @@
 (include "../src/surface.ss")
 (include "../src/video.ss")
 (set! horizon-haze? #f)
+(set! color-grade? #f)
 
 (define (check-rgb555-table shadow?)
   (let ((actual (make-bytevector (* 65536 4) 0))

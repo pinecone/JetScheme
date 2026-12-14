@@ -3,6 +3,7 @@
 (include "../src/surface.ss")
 (include "../src/tiles.ss")
 (include "../src/video.ss")
+(set! color-grade? #f)
 
 (define roms (load-roms (ref argv 0) (ref argv 1)))
 (define art (read-race-art roms))
