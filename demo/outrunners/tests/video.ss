@@ -3,6 +3,7 @@
 (include "../src/projection.ss")
 (include "../src/surface.ss")
 (include "../src/video.ss")
+(set! horizon-haze? #f)
 
 (define (check-rgb555-table shadow?)
   (let ((actual (make-bytevector (* 65536 4) 0))
