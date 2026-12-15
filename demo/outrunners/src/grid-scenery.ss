@@ -385,11 +385,15 @@
           (setf! object 'previous #f))
         (when (ref object 'entered?)
           (when (ref object 'start-distance)
-            (let* ((delta (bitwise-and (- distance (ref object 'start-distance)) 65535))
-                   (sine (road-sine (ref roms 'data) (quotient delta 2)))
-                   (scale (quotient (bitwise-and sine 65535) 64)))
-              (setf! object 'scale (min 256 scale))
-              (when (>= scale 256) (setf! object 'start-distance #f))))
+            (let ((delta (- distance (ref object 'start-distance))))
+              (if (>= delta 2048.0)
+                  (begin
+                    (setf! object 'scale 256.0)
+                    (setf! object 'start-distance #f))
+                  (setf! object 'scale
+                         (if (>= delta 0.0)
+                             (* 256.0 (sin (* 0.5 delta angle->rad)))
+                             0.0)))))
           (when visible?
             (let* ((top (- (+ 255.0 offset) (ref scroll 'y)))
                    (y (if flashing? top (max top (- limit offset)))))

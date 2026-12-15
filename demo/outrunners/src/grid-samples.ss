@@ -9,7 +9,7 @@
 (define GridLaunch (struct 'GridLaunch '(speed steering progress spinning? accelerating? effect sliding? loss wheel)))
 ;; Local camera state is not part of the received packet.
 (define GridFeedback (struct 'GridFeedback '(speed distance pitch vertical height)))
-(define (initial-grid-feedback) (GridFeedback 0 0 0 0.0 0.0))
+(define (initial-grid-feedback) (GridFeedback 0 0.0 0.0 0.0 0.0))
 (define GridSamples
   (struct 'GridSamples '(slots cursor approach elapsed cue-index body frame steering-frame spin-delay crash-active? feedback demo? fork-pitch fork-distance)))
 (define GridPass (struct 'GridPass '(projection-slot camera shot received outgoing cue)))
@@ -74,9 +74,9 @@
          (force (cond (crashing? 0)
                       ((ref motion 'accelerating?) delta)
                       ((and braking? (> delta 288)) (- delta 288)) (else 0)))
-         (prior (ref previous 'distance)) (error-term (- (quotient force 5) prior))
-         (step (if (<= 1 error-term 7) 1 (floor (/ error-term 8))))
-         (response (min 24 (max -256 (+ prior (min 6 (max -32 step))))))
+         (prior (ref previous 'distance)) (error-term (- (* 0.2 force) prior))
+         (step (* 0.125 error-term))
+         (response (min 24.0 (max -256.0 (+ prior (min 6.0 (max -32.0 step))))))
          (rise (- height (ref previous 'height))) (vertical (ref previous 'vertical))
          (target (if (< rise -12.0) (+ rise 12.0) rise))
          (difference (- target vertical))
@@ -106,7 +106,8 @@
          ;; 0x7832 restores pitch, but +0x30 (panorama grade) stays live.
          (shot (and selected
                     (GridShot camera (ref live 'near) (ref live 'far) (ref live 'horizon)
-                              (ref camera 'yaw) (ref live 'pitch) (ref selected 'origin))))
+                              (ref camera 'yaw) (ref live 'pitch) (ref selected 'origin)
+                              (ref selected 'frac))))
          (pitch (if initial? (ref (ref live 'camera) 'pitch) (ref camera 'pitch)))
          (sliding? (and (not crashing?) launch (ref launch 'sliding?)))
          (spin? (and (not crashing?) (not sliding?) launch (ref launch 'spinning?)))

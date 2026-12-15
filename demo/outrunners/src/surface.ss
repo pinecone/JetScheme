@@ -1,7 +1,7 @@
 ;; 0x16f6c and 0x170f8 share the scan converter. The second pass reads
 ;; two profiles aligned by course distance, not by projection index.
 (define SurfacePoint (struct 'SurfacePoint '(scroll width y)))
-(define RoadProfile (struct 'RoadProfile '(points first count lanes tag)))
+(define RoadProfile (struct 'RoadProfile '(points first count lanes tag limit)))
 (define RoadRows (struct 'RoadRows '(scroll select)))
 
 (define (make-road-profile)
@@ -10,7 +10,7 @@
       (when (< index 128)
         (setf! points index (SurfacePoint 0.0 0.0 0))
         (loop (+ index 1))))
-    (RoadProfile points 0 0 0 0)))
+    (RoadProfile points 0 0 0 0 0.0)))
 
 (define (make-road-rows)
   (RoadRows (make-vector 224 0.0) (make-vector 224 0)))
@@ -34,7 +34,9 @@
                      (setf! dest 'width (* 0.25 (ref point 'width)))
                      (setf! dest 'y (floor (+ 0.5 (+ horizon (ref point 'y)))))
                      (copy (+ index 1)))
-                   (setf! profile 'count (- index start)))))))))
+                   (begin
+                     (setf! profile 'count (- index start))
+                     (setf! profile 'limit (+ horizon (ref (ref points (- index 1)) 'y)))))))))))
 
 (define (blend-road-profiles! dest left right)
   (let* ((first (max (ref left 'first) (ref right 'first)))

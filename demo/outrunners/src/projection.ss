@@ -38,14 +38,6 @@
 (define (camera-depth rotation x y z)
   (+ (* (ref rotation 'zx) x) (* (- (ref rotation 'sp)) y) (* (ref rotation 'zz) z)))
 
-(define (interpolated-scale data fdepth)
-  (let* ((d0 (max 0 (min 12287 (floor fdepth))))
-         (d1 (min 12287 (+ d0 1)))
-         (frac (- fdepth d0))
-         (s0 (rom-u16 data (+ 631616 (* 2 d0))))
-         (s1 (rom-u16 data (+ 631616 (* 2 d1)))))
-    (+ s0 (* frac (- s1 s0)))))
-
 (define (project-road! projection roms window camera near far)
   (let* ((data (ref roms 'data))
          (first (ref camera 'first)) (count (quotient far 128))
@@ -76,7 +68,7 @@
               (when (= index (- count 1))
                 (set! candidate (floor (+ 0.5 min-fy)))
                 (set! depth-key 3)))
-            (let* ((scale (interpolated-scale data depth))
+            (let* ((scale (/ 786432.0 depth))
                    (across (camera-across rotation x z))
                    (up (camera-up rotation x y z))
                    (sy (- (/ (* up scale) 4096.0)))

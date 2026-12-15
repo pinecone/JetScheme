@@ -3,7 +3,7 @@
 (include "surface.ss")
 (include "video.ss")
 
-(define GridShot (struct 'GridShot '(camera near far horizon yaw pitch origin)))
+(define GridShot (struct 'GridShot '(camera near far horizon yaw pitch origin frac)))
 (define GridSight (struct 'GridSight '(pitch yaw)))
 ;; 0x7865..0x7883 publishes values, not a reference to the live vehicle.
 ;; +0x42 includes the starting offset; +0x46 (travel) does not.
@@ -110,8 +110,9 @@
            (length (/ (segment-length data (road-point window cur-idx)
                                       (road-point window (+ cur-idx 1))
                                       (ref position 'lateral)) 256.0))
-           (index (+ cur-idx (floor (/ shift 128))))
-           (fraction (+ (modulo shift 128) (/ (ref position 'progress) 256.0)))
+           (shift-idx (floor (/ shift 128.0)))
+           (index (+ cur-idx shift-idx))
+           (fraction (+ (- shift (* 128.0 shift-idx)) (/ (ref position 'progress) 256.0)))
            (target (course-start window first index (ref position 'lateral)))
            (from (grid-sight window index))
            (to (grid-sight window (+ index 1)))
@@ -132,7 +133,8 @@
       (GridShot (RoadCamera (+ (ref target 'x) (* horiz (sin yr)))
                             (- (+ vertical (ref target 'y)) (* radius (sin reverse-rad)))
                             (+ (ref target 'z) (* horiz (cos yr))) pitch yaw first)
-                (quotient radius 2) far horizon yaw grade origin))))
+                (quotient radius 2) far horizon yaw grade origin
+                (min 1.0 (max 0.0 (/ (ref position 'progress) (* 256.0 length))))))))
 
 ;; 0x7a95..0x7acc advances one frame toward the steering table entry.
 (define (grid-steering-frame program steering previous)
@@ -250,7 +252,7 @@
          (depth (camera-depth rotation x y z)))
     (if (or (<= depth 64.0) (>= depth 12288.0))
         (fallback)
-        (let* ((scale (interpolated-scale data depth))
+        (let* ((scale (/ 786432.0 depth))
                (sx (/ (* (camera-across rotation x z) scale) 4096.0))
                (sy (- (/ (* (camera-up rotation x y z) scale) 4096.0))))
           (if (or (< sx -288.0) (> sx 288.0) (> sy 240.0))
@@ -269,15 +271,26 @@
 
 (define (scan-grid-road! renderer window shot profile rows)
   (let* ((view (ref renderer 'view)) (roms (ref (ref view 'art) 'roms))
-         (projection (ref renderer 'projection)))
+         (projection (ref renderer 'projection))
+         (horizon (ref shot 'horizon)))
     (project-road! projection roms window (ref shot 'camera) (ref shot 'near) (ref shot 'far))
-    (read-road-profile! profile projection (ref shot 'horizon))
+    (read-road-profile! profile projection horizon)
+    ;; Interpolate horizon limit between the last two visible projected samples using
+    ;; this shot's in-phase road-sample fraction so camera.first crossings have zero sawtooth.
+    (let* ((pts (ref projection 'points))
+           (last (+ (- (ref profile 'first) (ref projection 'first)) (ref profile 'count) -1)))
+      (when (and (> last 0) (positive? (ref (ref pts (- last 1)) 'scale)))
+        (let ((frac (ref shot 'frac)))
+          (setf! profile 'limit
+                 (+ horizon
+                    (* (- 1.0 frac) (ref (ref pts (- last 1)) 'y))
+                    (* frac (ref (ref pts last) 'y)))))))
     (scan-road! rows profile)
     (grid-road-limit profile)))
 
-;; 0x170e3 retains the last projected row even above a hidden span.
+;; Continuous horizon Y interpolated by shot.frac (avoids sample-crossing sawtooth).
 (define (grid-road-limit profile)
-  (ref (ref (ref profile 'points) (- (ref profile 'count) 1)) 'y))
+  (ref profile 'limit))
 
 (define (grid-background-scroll view shot limit)
   (background-scroll (ref shot 'yaw) (ref shot 'pitch)

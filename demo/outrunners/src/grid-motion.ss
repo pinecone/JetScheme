@@ -63,9 +63,10 @@
                     (setf! object 'y (signed-half (+ (ref object 'y) (ref motion 'dy)))))
                   ;; 0x12fcf accumulates half-speed in 1/128 point units.
                   (if (= callback 77590)
-                      (let ((fraction (+ (ref motion 'fraction) (quotient speed 512))))
-                        (setf! motion 'fraction (modulo fraction 128))
-                        (setf! object 'first (+ first (quotient fraction 128))))
+                      (let* ((fraction (+ (ref motion 'fraction) (/ speed 512.0)))
+                             (steps (floor (/ fraction 128.0))))
+                        (setf! motion 'fraction (- fraction (* 128.0 steps)))
+                        (setf! object 'first (+ first steps)))
                       (setf! object 'first (signed-half (+ first (ref motion 'step)))))
                   (when (positive? (ref object 'delay)) (advance-grid-animation! roms object object))
                   (< (- (ref object 'first) 96) distance)))))))
