@@ -33,7 +33,7 @@
       outgoing-fork received-fork seen-fork
       outgoing-event received-event seen-event event-choice received-choice
       traffic-tables traffic-schedule traffic-callbacks traffic-section crash goal timeout sound
-      mid-projection prev-shot prev-car)))
+      mid-projection prev-shot prev-car prev-root)))
 
 ;; Rows are borrowed until the next write to that phase. #f means no
 ;; profile has been scanned into it. Root is not a visible sprite buffer.
@@ -62,7 +62,7 @@
                  0 section 0 #f (make-vector 5 0) (make-vector 6 section) 0 0 0 0 0 0 0 0
                  tables (make-traffic-schedule tables section (GameAssignments 1 (make-vector 6 0) #f #f) 12288)
                  '() section (make-crash-state program number) (make-goal-state) #f (make-sound-queue)
-                 (make-road-projection) #f #f)))
+                 (make-road-projection) #f #f #f)))
 
 ;; 0x3f595 publishes before 0x3f608 exchanges stacks. With the other
 ;; seat idle, every 30 Hz walk is followed by two 60 Hz VBLANKs:
@@ -121,18 +121,14 @@
       ((= mode 4)
        (and (>= offset 0) (< offset count)
             (let* ((p0 (ref (ref projection 'points) offset))
-                   (scale0 (ref p0 'scale)) (fscale0 (ref p0 'fscale)))
+                   (scale0 (ref p0 'scale)))
               (and (positive? scale0)
-                   (let* ((x (signed-half (+ (ref p0 'x) (floor (/ (* (ref spec 'lateral) scale0) 4096)))))
-                          (y (signed-half (+ (ref p0 'y) (floor (/ (* (ref spec 'y) scale0) 4096)))))
-                          (fx (+ (ref p0 'fx) (/ (* (ref spec 'lateral) fscale0) 4096.0)))
-                          (fy (+ (ref p0 'fy) (/ (* (ref spec 'y) fscale0) 4096.0)))
-                          (shift (- (ref spec 'field44) 4))
-                          (scale (arithmetic-shift scale0 shift))
-                          (fscale (* fscale0 (expt 2.0 shift))))
-                     (and (<= -416 x 416) (<= -352 y 128) (positive? scale)
+                   (let* ((x (+ (ref p0 'x) (/ (* (ref spec 'lateral) scale0) 4096.0)))
+                          (y (+ (ref p0 'y) (/ (* (ref spec 'y) scale0) 4096.0)))
+                          (scale (* scale0 (expt 2.0 (- (ref spec 'field44) 4)))))
+                     (and (<= -416.0 x 416.0) (<= -352.0 y 128.0) (>= scale 1.0)
                           (grid-frame-batch roms (ref p0 'priority) (ref spec 'model) (ref object 'frame)
-                                            (ref spec 'palette) fx fy fscale #f)))))))
+                                            (ref spec 'palette) x y scale #f)))))))
       (else
        (and (>= offset 0) (< (+ offset 1) count)
             (let ((point (grid-fractional-point window projection pos (ref spec 'lateral)
@@ -140,13 +136,12 @@
               (and point
                    (let* ((x (ref point 'x)) (y (ref point 'y))
                           (shift (if (= mode 11) -3 (- (ref spec 'field44) 4)))
-                          (scale (arithmetic-shift (ref point 'scale) shift))
-                          (fscale (* (ref point 'fscale) (expt 2.0 shift))))
+                          (scale (* (ref point 'scale) (expt 2.0 shift))))
                      ;; 0xf16b records even a horizontally clipped projection.
-                     (unless half-back? (setf! object 'screen-x x))
-                     (and (<= -416 x 416) (<= -352 y 128) (positive? scale)
+                     (unless half-back? (setf! object 'screen-x (floor (+ 0.5 x))))
+                     (and (<= -416.0 x 416.0) (<= -352.0 y 128.0) (>= scale 1.0)
                           (grid-frame-batch roms (ref point 'priority) (ref spec 'model) (ref object 'frame)
-                                            (ref spec 'palette) (ref point 'fx) (ref point 'fy) fscale #f))))))))))
+                                            (ref spec 'palette) x y scale #f))))))))))
 
 ;; 0x12896..0x12909: exact 16-bit halfword overlap test between
 ;; received player box (0x12928) and traffic box (model + 8).
@@ -223,7 +218,8 @@
       (define (visible! obj)
         (let* ((spec (ref obj 'spec)) (timed? (eq? (ref spec 'behavior) 'timed)))
           (unless timed?
-            (orient-traffic! program obj viewer (road-point window (ref obj 'position)) pitch))
+            (orient-traffic! program obj viewer (road-point window (ref obj 'position))
+                             (floor (+ 0.5 pitch))))
           (when (and (not (ref crash 'active?)) (zero? (ref crash 'cooldown))
                      (not (ref crash 'pending-hit))
                      (traffic-contact? program window (ref cabinet 'received) obj))
@@ -265,12 +261,6 @@
           (when batch (vector-push! out batch)))))
     (ref cabinet 'traffic-callbacks)))
 
-(define (mid-wrapped-angle a b period)
-  (let* ((half (* 0.5 period))
-         (raw (+ (- b a) half))
-         (delta (- (- raw (* period (floor (/ raw period)))) half)))
-    (modulo (+ a (floor (* 0.5 delta))) period)))
-
 (define (interpolate-grid-shot prev curr)
   (let ((c0 (ref prev 'camera)) (c1 (ref curr 'camera)))
     (if (> (abs (- (ref c1 'first) (ref c0 'first))) 16)
@@ -278,13 +268,13 @@
         (let ((mid-cam (RoadCamera (* 0.5 (+ (ref c0 'x) (ref c1 'x)))
                                    (* 0.5 (+ (ref c0 'y) (ref c1 'y)))
                                    (* 0.5 (+ (ref c0 'z) (ref c1 'z)))
-                                   (mid-wrapped-angle (ref c0 'pitch) (ref c1 'pitch) 4096)
-                                   (mid-wrapped-angle (ref c0 'yaw) (ref c1 'yaw) 4096)
+                                   (interpolate-angle (ref c0 'pitch) (ref c1 'pitch) 0.5 1.0)
+                                   (interpolate-angle (ref c0 'yaw) (ref c1 'yaw) 0.5 1.0)
                                    (floor (* 0.5 (+ (ref c0 'first) (ref c1 'first)))))))
           (GridShot mid-cam (ref curr 'near) (ref curr 'far) (ref curr 'horizon)
-                    (mid-wrapped-angle (ref prev 'yaw) (ref curr 'yaw) 4096)
-                    (mid-wrapped-angle (ref prev 'pitch) (ref curr 'pitch) 4096)
-                    (floor (* 0.5 (+ (ref prev 'origin) (ref curr 'origin)))))))))
+                    (interpolate-angle (ref prev 'yaw) (ref curr 'yaw) 0.5 1.0)
+                    (interpolate-angle (ref prev 'pitch) (ref curr 'pitch) 0.5 1.0)
+                    (* 0.5 (+ (ref prev 'origin) (ref curr 'origin))))))))
 
 (define (interpolate-grid-entry prev-car entry)
   (let ((car (ref entry 'car)))
@@ -357,23 +347,30 @@
     (setf! cabinet 'prev-shot shot)
     (setf! cabinet 'prev-car received-car)
     (let ((primary-root (GridSprites shot entry (ref projection 'clips) hud primary-scenery titles))
-          (companion-root (GridSprites mid-shot mid-entry (ref mid-proj 'clips) hud companion-scenery titles)))
-    ;; 0x12554: scenery collision check against active grouped scenery.
-    (let ((crash (ref cabinet 'crash)))
-      (when (and (zero? timer) (not (ref crash 'active?)) (zero? (ref crash 'cooldown))
-                 (not (ref crash 'pending-hit)))
-        (let loop ((objs (ref (ref cabinet 'scenery) 'objects)))
-          (when (and (not (null? objs)) (not (ref crash 'pending-hit)))
-            (when (scenery-contact? program (ref cabinet 'window) received (car objs))
-              (setf! crash 'pending-hit 'scenery))
-            (loop (cdr objs))))))
-    ;; New objects join collision processing on the following walk.
-    (unless (null? created)
-      (let ((scenery (ref cabinet 'scenery)))
-        (setf! scenery 'objects (append (ref scenery 'objects) created))))
-    (when radio (walk-grid-titles! radio roms))
-    (setf! cabinet 'group primary-root)
-    (setf! cabinet 'companion companion-root))))
+          ;; Use projection's clips (not mid-proj's) so integer hill-crest clip depths
+          ;; never oscillate between adjacent road samples on alternating 60 Hz frames.
+          (mid-root (GridSprites mid-shot mid-entry (ref projection 'clips) hud companion-scenery titles))
+          (prev-root (ref cabinet 'prev-root)))
+      (setf! cabinet 'prev-root primary-root)
+      ;; 0x12554: scenery collision check against active grouped scenery.
+      (let ((crash (ref cabinet 'crash)))
+        (when (and (zero? timer) (not (ref crash 'active?)) (zero? (ref crash 'cooldown))
+                   (not (ref crash 'pending-hit)))
+          (let loop ((objs (ref (ref cabinet 'scenery) 'objects)))
+            (when (and (not (null? objs)) (not (ref crash 'pending-hit)))
+              (when (scenery-contact? program (ref cabinet 'window) received (car objs))
+                (setf! crash 'pending-hit 'scenery))
+              (loop (cdr objs))))))
+      ;; New objects join collision processing on the following walk.
+      (unless (null? created)
+        (let ((scenery (ref cabinet 'scenery)))
+          (setf! scenery 'objects (append (ref scenery 'objects) created))))
+      (when radio (walk-grid-titles! radio roms))
+      ;; Phase alignment with grid-interrupt!:
+      ;; - VBLANK A (companion) displays tables[P] (walk N-1 road) + saved scroll (walk N-1) -> prev-root (t=0.0).
+      ;; - VBLANK B (primary) displays tables[P+1] (midpoint road) + mid-scroll -> mid-root (t=0.5).
+      (setf! cabinet 'companion (or prev-root primary-root))
+      (setf! cabinet 'group (if prev-root mid-root primary-root)))))
 
 ;; 0xde37..0xdeb2 and 0xdf79..0xe007: solo fork handshake & stage time award.
 (define (advance-fork-handshake! cabinet program received)
@@ -414,9 +411,9 @@
 ;; 0x7b3f: pitch-based body offset (0..5) for crash/spinout entry at 0x8175.
 (define (crash-pitch-offset samples received)
   (let* ((slot (ref (ref samples 'slots) (ref received 'slot)))
-         (pitch (if slot (ref (ref slot 'camera) 'pitch) 232))
-         (delta (signed-half (* 16 (- pitch 176 (ref received 'reference))))))
-    (min 5 (max 0 (quotient delta 768)))))
+         (pitch (if slot (ref (ref slot 'camera) 'pitch) 232.0))
+         (delta (wrap-signed-angle (- pitch 176 (ref received 'reference)))))
+    (min 5 (max 0 (floor (/ delta 48.0))))))
 
 ;; 0x7f87, 0x7fb3 (scenery), 0x8029 (traffic), 0x8150 (state-5 entry).
 (define (enter-grid-crash! cabinet roms hit)

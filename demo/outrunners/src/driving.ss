@@ -24,7 +24,7 @@
          (lateral (signed-half (rom-u16 program lateral-table))))
     ;; 0x72a8 places the car before the first driving update.
     (let ((position (course-start window 0 depth lateral)))
-      (place-on-road! position (ref window 'data) (road-point window depth)
+      (place-on-road! position (road-point window depth)
                       (road-point window (+ depth 1)) 0 128)
       position)))
 
@@ -47,6 +47,9 @@
          (bend (quotient (signed-half (* 512 change)) 256)))
     (quotient (* 256 (if reduced? (floor (/ bend 16)) bend)) (+ (ref position 'boost) 256))))
 
+(define (interpolate-angle start end fraction length)
+  (wrap-angle (+ start (* (/ fraction length) (wrap-signed-angle (- end start))))))
+
 ;; 0xa842..0xa89c: interpolate as signed 12-bit headings in quadrants
 ;; zero and three so that crossing north does not pass through south.
 (define (interpolate-heading start end fraction length reference)
@@ -58,7 +61,8 @@
     (modulo (floor (/ (quotient weighted length) 16)) 4096)))
 
 (define (road-heading current next fraction length)
-  (interpolate-heading (ref current 'heading) (ref next 'heading) fraction length (ref current 'heading)))
+  (interpolate-heading (ref current 'heading) (ref next 'heading)
+                       (floor fraction) (floor length) (ref current 'heading)))
 
 ;; 0xa626: the catch-up term moves by one per tick, even if the gap
 ;; changes suddenly. A disabled adjustment leaves the previous value intact.
@@ -80,25 +84,17 @@
          (correction (* lateral (road-sine data angle))))
     (+ 32768 (floor (/ (+ correction 32) 64)))))
 
-;; 0xa7cc..0xa835 calls the rotation at 0x104f6 with zero vertical
-;; displacement. Its two shifts round separately. Height instead comes
-;; from interpolation between road points, before suspension offsets.
-(define (place-on-road! position data current next fraction length)
-  (let* ((heading (ref current 'heading))
-         (sine (road-sine data heading))
-         (cosine (road-cosine data heading))
-         (pitch (road-cosine data (ref current 'slope)))
-         (side (* 128 (ref position 'lateral)))
-         (ahead (* 128 fraction))
-         (across (floor (/ (* ahead sine) 16384)))
-         (along (floor (/ (* ahead cosine) 16384)))
-         (x (floor (/ (+ (* side cosine) (* across pitch)) 16384)))
-         (z (floor (/ (- (* along pitch) (* side sine)) 16384)))
-         (y (quotient (+ (* (ref current 'y) (- length fraction))
-                         (* (ref next 'y) fraction)) length)))
-    (setf! position 'x (+ (ref current 'x) (floor (/ x 128))))
-    (setf! position 'y y)
-    (setf! position 'z (+ (ref current 'z) (floor (/ z 128))))
+;; Place on road in continuous world-unit doubles. Height interpolates
+;; linearly between road points, before suspension offsets.
+(define (place-on-road! position current next fraction length)
+  (let* ((hr (* (ref current 'heading) angle->rad))
+         (sr (* (ref current 'slope) angle->rad))
+         (s (sin hr)) (c (cos hr)) (cp (cos sr))
+         (side (ref position 'lateral))
+         (t (/ fraction length)))
+    (setf! position 'x (+ (ref current 'x) (* side c) (* fraction s cp)))
+    (setf! position 'y (+ (ref current 'y) (* t (- (ref next 'y) (ref current 'y)))))
+    (setf! position 'z (+ (ref current 'z) (- (* fraction c cp) (* side s))))
     (setf! position 'previous-heading (ref position 'heading))
     (setf! position 'heading (road-heading current next fraction length))))
 
@@ -118,8 +114,8 @@
               (setf! position 'progress progress)
               (setf! position 'distance (+ (ref position 'distance) crossings))
               (setf! position 'lateral (min limit (max (- limit) lateral)))
-              (place-on-road! position (ref window 'data) current next
-                              (floor (/ progress 256)) (floor (/ length 256)))
+              (place-on-road! position current next
+                              (/ progress 256.0) (/ length 256.0))
               crossings))))))
 
 ;; 0xffab..0xffbc: (0x3000 + 0x400) >> 2 bytes, 32 bytes per point.

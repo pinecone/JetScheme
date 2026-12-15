@@ -9,7 +9,7 @@
 (define GridLaunch (struct 'GridLaunch '(speed steering progress spinning? accelerating? effect sliding? loss wheel)))
 ;; Local camera state is not part of the received packet.
 (define GridFeedback (struct 'GridFeedback '(speed distance pitch vertical height)))
-(define (initial-grid-feedback) (GridFeedback 0 0 0 0 0))
+(define (initial-grid-feedback) (GridFeedback 0 0 0 0.0 0.0))
 (define GridSamples
   (struct 'GridSamples '(slots cursor approach elapsed cue-index body frame steering-frame spin-delay crash-active? feedback demo? fork-pitch fork-distance)))
 (define GridPass (struct 'GridPass '(projection-slot camera shot received outgoing cue)))
@@ -78,13 +78,12 @@
          (step (if (<= 1 error-term 7) 1 (floor (/ error-term 8))))
          (response (min 24 (max -256 (+ prior (min 6 (max -32 step))))))
          (rise (- height (ref previous 'height))) (vertical (ref previous 'vertical))
-         ;; 0x7cc8 adds 12 before the negative test, then subtracts 12.
-         (target (if (< rise -12) (+ rise 12) rise))
-         (difference (signed-half (- target vertical)))
-         (next (cond ((<= -12 rise 0) (quotient (* 3 vertical) 4))
-                     ((zero? difference) vertical)
-                     (else (+ vertical (floor (/ difference 4)) (if (< rise -12) 1 0))))))
-    (GridFeedback speed response response (min 8 (max -8 next)) height)))
+         (target (if (< rise -12.0) (+ rise 12.0) rise))
+         (difference (- target vertical))
+         (next (cond ((<= -12.0 rise 0.0) (* 0.75 vertical))
+                     ((= difference 0.0) vertical)
+                     (else (+ vertical (* 0.25 difference))))))
+    (GridFeedback speed response response (min 8.0 (max -8.0 next)) height)))
 
 ;; Supply the record visible at +0x20 and steering at +0x96.
 ;; A cleared record has slot and reference zero and no published car.
@@ -103,7 +102,7 @@
          (read (ref received 'slot))
          ;; 0x72b7 projects before 0x72f1. Updates project after 0x7383.
          (selected (cond (initial? #f) ((= write read) live) (else (ref slots read))))
-         (camera (if selected (ref selected 'camera) (RoadCamera 0 0 0 0 0 0)))
+         (camera (if selected (ref selected 'camera) (RoadCamera 0.0 0.0 0.0 0.0 0.0 0)))
          ;; 0x7832 restores pitch, but +0x30 (panorama grade) stays live.
          (shot (and selected
                     (GridShot camera (ref live 'near) (ref live 'far) (ref live 'horizon)

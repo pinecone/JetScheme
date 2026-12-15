@@ -56,6 +56,23 @@
         (loop (+ index 1))))
     sections))
 
+(define angle->rad (/ 6.283185307179586 4096.0))
+(define rad->angle (/ 4096.0 6.283185307179586))
+
+(define (wrap-angle angle)
+  (- angle (* 4096.0 (floor (/ angle 4096.0)))))
+
+(define (wrap-signed-angle angle)
+  (- (wrap-angle (+ angle 2048.0)) 2048.0))
+
+(define (atan2-angle y x)
+  (let ((rad (cond ((> x 0.0) (atan (/ y x)))
+                   ((< x 0.0) (+ (atan (/ y x)) (if (< y 0.0) -3.141592653589793 3.141592653589793)))
+                   ((> y 0.0) 1.5707963267948966)
+                   ((< y 0.0) -1.5707963267948966)
+                   (else 0.0))))
+    (wrap-angle (* rad rad->angle))))
+
 (define (road-sine data angle)
   (signed-half (rom-u16 data (+ 3072 (* 2 (bitwise-and angle 4095))))))
 
@@ -118,30 +135,24 @@
 ;; selected driver's sample. Exactly centered takes the first arm.
 (define (road-side lateral) (if (negative? lateral) 1 0))
 
-(define (road-coordinate value)
-  (- (modulo (+ value 2147483648) 4294967296) 2147483648))
-
-;; 0xffe4..0x10148. Integrate before emitting each point. Coordinates
-;; retain eight fractional bits between points, including on a reset of
-;; the heading. Lane count is zero while the width is changing.
+;; 0xffe4..0x10148. Integrate before emitting each point in world-unit doubles.
+;; Lane count is zero while the width is changing.
 (define (generate-road-point! window)
   (let* ((span (road-span window))
-         (data (ref window 'data))
          (heading (modulo (+ (ref window 'heading) (ref span 'turn)) 4096))
          (slope (modulo (+ (ref window 'slope) (ref span 'rise)) 4096))
-         (run (road-cosine data slope))
+         (hr (* heading angle->rad))
+         (sr (* slope angle->rad))
+         (run (* 128.0 (cos sr)))
          (target (* 176 (ref span 'lanes)))
          (step (ref window 'width-step))
          (proposed (+ (ref window 'width) step))
          (width (cond ((negative? step) (max target proposed))
                       ((positive? step) (min target proposed))
                       (else (ref window 'width))))
-         (horizontal (floor (/ (* (road-sine data heading) run) 8192)))
-         (vertical (* -2 (road-sine data slope)))
-         (depth (floor (/ (* (road-cosine data heading) run) 8192)))
-         (x (road-coordinate (+ (ref window 'x) horizontal)))
-         (y (road-coordinate (+ (ref window 'y) vertical)))
-         (z (road-coordinate (+ (ref window 'z) depth)))
+         (x (+ (ref window 'x) (* run (sin hr))))
+         (y (+ (ref window 'y) (* -128.0 (sin sr))))
+         (z (+ (ref window 'z) (* run (cos hr))))
          (index (ref window 'generated))
          (point (ref (ref window 'points) (bitwise-and index 127))))
     (setf! window 'heading heading)
@@ -153,9 +164,9 @@
     (setf! point 'heading heading)
     (setf! point 'slope slope)
     (setf! point 'width width)
-    (setf! point 'x (floor (/ x 256)))
-    (setf! point 'y (floor (/ y 256)))
-    (setf! point 'z (floor (/ z 256)))
+    (setf! point 'x x)
+    (setf! point 'y y)
+    (setf! point 'z z)
     (setf! point 'lanes (if (or (zero? step) (= width target)) (ref span 'lanes) 0))
     (setf! point 'tag (ref span 'tag))
     (setf! window 'generated (+ index 1))
@@ -177,13 +188,13 @@
          (width (* 176 (ref (ref (ref path 'spans) 0) 'lanes)))
          (points (make-vector 128 #f))
          (window (RoadWindow (ref roms 'data) sections points
-                             section 0 path 0 0 0 0 0 width 0 0 0 0 #f))
+                             section 0 path 0 0 0 0 0 width 0 0.0 0.0 0.0 #f))
          (program (ref roms 'program))
          (ranges (rom-u32 program 69172))
          (initial (quotient (rom-u16 program (+ ranges (* entrants 2))) 128)))
     (let allocate ((slot 0))
       (when (< slot 128)
-        (setf! points slot (RoadPoint 0 0 0 0 0 0 0 0))
+        (setf! points slot (RoadPoint 0 0 0 0.0 0.0 0.0 0 0))
         (allocate (+ slot 1))))
     (extend-road! window initial)
     window))

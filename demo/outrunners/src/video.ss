@@ -149,10 +149,10 @@
           (setf! view 'pal-gen gen))))))
 
 ;; 0x17abb uses full yaw during the turn, quarter yaw otherwise.
-(define (background-scroll data yaw pitch origin limit turning?)
-  (let ((vertical (+ (/ (road-sine data pitch) 64.0) origin -1)))
-    (BackgroundScroll (- (if turning? yaw (* 0.25 (bitwise-and yaw 65535))) 160.0)
-                      (if (negative? vertical) 0.0 (min vertical (- 384 limit))))))
+(define (background-scroll yaw pitch origin limit turning?)
+  (let ((vertical (+ (* 256.0 (sin (* pitch angle->rad))) origin -1.0)))
+    (BackgroundScroll (- (if turning? yaw (* 0.25 (wrap-angle yaw))) 160.0)
+                      (if (negative? vertical) 0.0 (min vertical (- 384.0 limit))))))
 
 (define (draw-background! view video scroll)
   (let* ((roms (ref (ref view 'art) 'roms)) (tiles (ref roms 'tiles))
@@ -723,7 +723,6 @@
          (road-origin (- (rom-u16 program 93874) inset))
          (road-pages (ref video 'road-pages))
          (road-scroll (ref rows 'scroll))
-         (road-fscroll (ref rows 'fscroll))
          (road-select (ref rows 'select))
          (pano-pages (ref video 'panorama))
          (pano-bank (ref video 'panorama-bank))
@@ -849,8 +848,8 @@
       (let y-loop ((y 0))
       (when (< y raster-height)
         (let* ((sub? subpixel-sprites?)
-               (fs (if sub? (ref road-fscroll y) 0.0))
-               (is (if sub? (floor fs) (ref road-scroll y)))
+               (fs (ref road-scroll y))
+               (is (if sub? (floor fs) (floor (+ 0.5 fs))))
                (frac (if sub? (- fs is) 0.0))
                (need-filter? (> frac 0.0))
                (road-state (draw-road-row-direct! tile-cache rgba-cache tiles road-pages pixels tile-prio extra-rgb

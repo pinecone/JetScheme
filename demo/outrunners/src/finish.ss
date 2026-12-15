@@ -14,7 +14,7 @@
          (shape (grid-body-shape program part number))
          (anchors (grid-body-anchors data number shape))
          (table (if (ref (ref cabinet 'goal) 'centiseconds) (rom-u32 program (+ 85132 (* number 8))) 85196)))
-    (rotate-camera! rotation data camera)
+    (rotate-camera! rotation camera)
     (project-grid-car roms camera rotation entry
       (lambda (depth x y scale)
         (define (offset address field) (grid-anchor-offset data part address field scale))

@@ -67,31 +67,22 @@
 (define GridRenderer (struct 'GridRenderer '(view projection profile rows sprite-rotation)))
 
 ;; 0x12375 projects a twelve-sample chord onto the horizontal plane
-;; before finding pitch. The sign of the divisor matters when facing back.
-(define (grid-sight program data window distance)
+;; before finding pitch.
+(define (grid-sight window distance)
   (let* ((start (road-point window distance)) (end (road-point window (+ distance 12)))
-         (x (- (ref end 'x) (ref start 'x))) (y (- (ref end 'y) (ref start 'y)))
-         (z (- (ref end 'z) (ref start 'z)))
-         (major (max (abs x) (abs z))) (minor (min (abs x) (abs z)))
-         (octant (+ (if (negative? x) 1 0) (if (negative? z) 2 0) (if (>= (abs z) (abs x)) 4 0))))
-    (define (angle part whole index)
-      (let* ((ratio (quotient (+ (* 1024 part) (quotient whole 2)) whole))
-             (arc (rom-u16 data (+ 13312 (* 2 ratio))))
-             (sign (signed-half (rom-u16 program (+ 74836 (* 2 index)))))
-             (base (rom-u16 program (+ 74820 (* 2 index)))))
-        (modulo (+ base (* sign arc)) 4096)))
-    (if (zero? major)
-        (GridSight 0 0)
-        (let* ((yaw (angle minor major octant))
-               (axis (if (< octant 4) (road-sine data yaw) (road-cosine data yaw)))
-               (run (abs (quotient (+ (* 16384 major) (floor (/ axis 2))) axis))))
-          (GridSight (angle (abs y) run (if (negative? y) 4 5)) yaw)))))
+         (dx (- (ref end 'x) (ref start 'x)))
+         (dy (- (ref end 'y) (ref start 'y)))
+         (dz (- (ref end 'z) (ref start 'z)))
+         (run (sqrt (+ (* dx dx) (* dz dz)))))
+    (if (= run 0.0)
+        (GridSight 0.0 0.0)
+        (GridSight (atan2-angle (- dy) run) (atan2-angle dx dz)))))
 
 ;; 0x79a0 runs after the suspension update, unlike 0xaa5e.
-(define (grid-origin data radius horizon far tilt)
-  (+ (- 256 horizon)
-     (quotient (* radius (quotient (* far (road-sine data tilt)) (road-cosine data tilt)))
-               (+ radius far))))
+(define (grid-origin radius horizon far tilt)
+  (let ((tr (* tilt angle->rad)))
+    (+ (- 256.0 horizon)
+       (/ (* radius far (sin tr)) (* (cos tr) (+ radius far))))))
 
 ;; 0x7285 and 0x14768. The independent countdown object moves by 18
 ;; world units and three angle units per update. This is not a tick clock.
@@ -115,33 +106,32 @@
     (let* ((first (ref position 'distance))
            (cur-idx (ref position 'course-distance))
            ;; 0xa6e7 -> r17: camera target interpolation uses the driver's
-           ;; curved segment length >> 8, not hardcoded 128.
-           (length (floor (/ (segment-length data (road-point window cur-idx)
-                                             (road-point window (+ cur-idx 1))
-                                             (ref position 'lateral)) 256)))
+           ;; curved segment length / 256, not hardcoded 128.
+           (length (/ (segment-length data (road-point window cur-idx)
+                                      (road-point window (+ cur-idx 1))
+                                      (ref position 'lateral)) 256.0))
            (index (+ cur-idx (floor (/ shift 128))))
-           (fraction (+ (modulo shift 128) (quotient (ref position 'progress) 256)))
+           (fraction (+ (modulo shift 128) (/ (ref position 'progress) 256.0)))
            (target (course-start window first index (ref position 'lateral)))
-           (from (grid-sight program data window index))
-           (to (grid-sight program data window (+ index 1)))
-           (yaw (interpolate-heading (ref from 'yaw) (ref to 'yaw) fraction length (ref to 'yaw)))
-           ;; 0xaa20 always sign extends pitch; only yaw tests a quadrant.
-           (grade (interpolate-heading (ref from 'pitch) (ref to 'pitch) fraction length 0))
+           (from (grid-sight window index))
+           (to (grid-sight window (+ index 1)))
+           (yaw (interpolate-angle (ref from 'yaw) (ref to 'yaw) fraction length))
+           (grade (interpolate-angle (ref from 'pitch) (ref to 'pitch) fraction length))
            (base (rom-u16 program (+ 69182 (* 2 car))))
            (tilt (+ (min 512 (max 192 (+ base pitch-before))) pitch-offset))
-           (pitch (modulo (+ grade tilt) 4096))
+           (pitch (wrap-angle (+ grade tilt)))
            (radius (rom-u16 program 69176)) (horizon (rom-u16 program 69180))
            ;; 0x71ae: single-entrant projection range index 1 (12288).
            (far (rom-u16 program (+ (rom-u32 program 69172) 2)))
-           (reverse (+ pitch 2048)) (cosine (road-cosine data reverse))
-           (origin (grid-origin data radius horizon far
+           (reverse-rad (* (+ pitch 2048.0) angle->rad))
+           (yr (* yaw angle->rad))
+           (horiz (* radius (cos reverse-rad)))
+           (origin (grid-origin radius horizon far
                                 (+ (min 512 (max 192 (+ base pitch-after))) pitch-offset))))
-      (define (offset direction)
-        (floor (/ (* radius (floor (/ (* direction cosine) 16384))) 16384)))
-      (place-on-road! target data (road-point window index) (road-point window (+ index 1)) fraction length)
-      (GridShot (RoadCamera (+ (ref target 'x) (offset (road-sine data yaw)))
-                            (- (+ vertical (ref target 'y)) (floor (/ (* radius (road-sine data reverse)) 16384)))
-                            (+ (ref target 'z) (offset (road-cosine data yaw))) pitch yaw first)
+      (place-on-road! target (road-point window index) (road-point window (+ index 1)) fraction length)
+      (GridShot (RoadCamera (+ (ref target 'x) (* horiz (sin yr)))
+                            (- (+ vertical (ref target 'y)) (* radius (sin reverse-rad)))
+                            (+ (ref target 'z) (* horiz (cos yr))) pitch yaw first)
                 (quotient radius 2) far horizon yaw grade origin))))
 
 ;; 0x7a95..0x7acc advances one frame toward the steering table entry.
@@ -152,17 +142,17 @@
           (else previous))))
 
 (define (grid-body-number program car pitch reference spinning?)
-  (let ((delta (signed-half (* 16 (- pitch 176 reference)))))
+  (let ((delta (wrap-signed-angle (- pitch 176 reference))))
     (+ (rom-u16 program (+ (if spinning? 38252 38104) (* 2 car)))
-       (min 5 (max 0 (quotient delta 768))))))
+       (min 5 (max 0 (floor (/ delta 48.0)))))))
 
 ;; 0x7ada..0x7b11: sliding/drift body selection (0x957c left, 0x967c right).
 (define (grid-slide-body-number program car pitch reference loss wheel)
-  (let* ((delta (signed-half (* 16 (- pitch 176 reference))))
+  (let* ((delta (wrap-signed-angle (- pitch 176 reference)))
          (table (if (>= wheel 128) 38268 38524))
          (index (+ (* 16 car) (min 15 (abs loss)))))
     (+ (rom-u16 program (+ table (* 2 index)))
-       (min 5 (max 0 (quotient delta 768))))))
+       (min 5 (max 0 (floor (/ delta 48.0)))))))
 
 (define (grid-palette program table index)
   (rom-u16 program (sprite-palette-list program (rom-u16 program (+ table (* 2 index))))))
@@ -247,10 +237,9 @@
                  (set-sprite-subpixel-draw! draw part palette
                                             (+ x (offset address 'x)) (+ y (offset (+ address 2) 'y)) scale))))))))
 
-;; 0x9a01..0x9ae0 truncates both shifts, unlike road projection.
 (define (project-grid-car roms camera rotation entry queue)
   (define car (ref entry 'car))
-  (define (fallback) (queue 448 0 0 256))
+  (define (fallback) (queue 448 0.0 0.0 256.0))
   (unless (and (integer? (ref car 'number)) (<= 0 (ref car 'number)) (< (ref car 'number) 8)
                (integer? (ref car 'frame)) (>= (ref car 'frame) 0))
     (error "Invalid OutRunners grid car"))
@@ -258,20 +247,16 @@
          (x (- (ref car 'x) (ref camera 'x)))
          (y (- (ref car 'y) (ref camera 'y)))
          (z (- (ref car 'z) (ref camera 'z)))
-         (depth (camera-depth rotation x y z 0)))
-    (if (or (<= depth 64) (>= depth 12288))
+         (depth (camera-depth rotation x y z)))
+    (if (or (<= depth 64.0) (>= depth 12288.0))
         (fallback)
-        (let* ((scale (rom-u16 data (+ 631616 (* 2 depth))))
-               (across (camera-across rotation x z 0))
-               (up (camera-up rotation x y z 0))
-               (screen-x (floor (/ (* across scale) 4096)))
-               (screen-y (- (floor (/ (* up scale) 4096))))
-               (fscale (interpolated-scale data (camera-depth-float rotation x y z))))
-          (cond ((or (< screen-x -288) (> screen-x 288) (> screen-y 240)) (fallback))
-                (else (queue (rom-u16 data (+ 656192 (* 2 depth)))
-                             (/ (* (camera-across-float rotation x z) fscale) 4096.0)
-                             (- (/ (* (camera-up-float rotation x y z) fscale) 4096.0))
-                             (/ fscale 16.0))))))))
+        (let* ((scale (interpolated-scale data depth))
+               (sx (/ (* (camera-across rotation x z) scale) 4096.0))
+               (sy (- (/ (* (camera-up rotation x y z) scale) 4096.0))))
+          (if (or (< sx -288.0) (> sx 288.0) (> sy 240.0))
+              (fallback)
+              (queue (rom-u16 data (+ 656192 (* 2 (min 12287 (max 0 (floor depth))))))
+                     sx sy (/ scale 16.0)))))))
 
 (define (queue-grid-car! layer roms camera rotation entry)
   (project-grid-car roms camera rotation entry
@@ -280,7 +265,7 @@
 
 (define (make-grid-renderer view)
   (GridRenderer view (make-road-projection) (make-road-profile) (make-road-rows)
-                (CameraRotation 0 0 0 0 0 0 0 0)))
+                (CameraRotation 1.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)))
 
 (define (scan-grid-road! renderer window shot profile rows)
   (let* ((view (ref renderer 'view)) (roms (ref (ref view 'art) 'roms))
@@ -295,7 +280,7 @@
   (ref (ref (ref profile 'points) (- (ref profile 'count) 1)) 'y))
 
 (define (grid-background-scroll view shot limit)
-  (background-scroll (ref (ref (ref view 'art) 'roms) 'data) (ref shot 'yaw) (ref shot 'pitch)
+  (background-scroll (ref shot 'yaw) (ref shot 'pitch)
                      (ref shot 'origin) limit (ref view 'turn)))
 
 (define (project-grid! renderer window shot profile rows)
@@ -352,7 +337,7 @@
         (queue-grid-clips! sprites (ref group 'clips) (ref (ref group 'shot) 'horizon))
         (queue-grid-batches-clipped! sprites (ref group 'hud) #t)
         (when entry
-          (rotate-camera! rotation (ref roms 'data) camera)
+          (rotate-camera! rotation camera)
           (when (eq? 'full (queue-grid-car! sprites roms camera rotation entry))
             (error "OutRunners grid exceeds sprite list")))
         (queue-grid-batches! sprites (ref group 'scenery))

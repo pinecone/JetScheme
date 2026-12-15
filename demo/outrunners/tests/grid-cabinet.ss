@@ -160,7 +160,7 @@
     ($check (= 1 (ref vb3 'phase)))
     ($check (ref va3 'rows))
     ($check (ref vb3 'rows))
-    ($check (positive? (vector-length (ref (ref va3 'root) 'scenery))))
+    ($check (positive? (vector-length (ref (ref vb3 'root) 'scenery))))
     ($check (= 286720 (bytevector-length
                         (ref (draw-grid-publication! (ref cabinet 'renderer) va3) 'pixels))))
     ($check (= 286720 (bytevector-length
