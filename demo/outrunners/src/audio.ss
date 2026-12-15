@@ -156,7 +156,7 @@
   (let* ((sp (ref roms 'sound-program)) (samples (ref audio 'samples))
          (voices (ref audio 'voices)) (engine (ref voices 0)) (surface (ref voices 1))
          (revs (ref queue 'engine-revs)) (sfx (ref queue 'surface-sfx))
-         (gain (multipcm-engine-gain sp revs (ref queue 'engine-mode))))
+         (gain (round (* 0.8 (multipcm-engine-gain sp revs (ref queue 'engine-mode))))))
     (dispatch-sound! audio sp queue command)
     (when (and (positive? revs) (not (ref engine 'active?)))
       (start-pcm-voice! engine (ref samples (ref queue 'engine-voice)) 2 0 gain #t 'hold))
@@ -169,7 +169,7 @@
       (if (zero? sfx) (setf! surface 'active? #f)
           (let ((entry (+ 15814 (* 4 (- sfx 1)))))
             (start-pcm-voice! surface (ref samples (multipcm-surface-sample-id sp sfx)) 2
-                              (* 256 (ref sp (+ entry 1))) (multipcm-gain (ref sp (+ entry 2))) #t 'hold))))
+                              (* 256 (ref sp (+ entry 1))) (round (* 0.22 (multipcm-gain (ref sp (+ entry 2))))) #t 'hold))))
     (mix-sound-frames! audio roms (ref audio 'buffer) 735)
     (ref audio 'buffer)))
 

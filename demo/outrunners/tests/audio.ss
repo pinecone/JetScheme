@@ -290,7 +290,7 @@
     ($check (not (equal? pcm (make-bytevector 2940 0)))))
   ($check (eq? (ref samples 9) (ref (ref voices 1) 'sample)))
   ($check (= 49757 (round (* 65536.0 (ref (ref voices 1) 'step)))))
-  ($check (= 91 (ref (ref voices 1) 'gain-left)))
+  ($check (= 41 (ref (ref voices 1) 'gain-left)))
   ($check (eq? (ref samples 20) (ref (ref voices 2) 'sample)))
   ($check (not (ref seq 'active?)))
   (mix-race-audio! audio roms queue 3)
