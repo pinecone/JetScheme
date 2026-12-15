@@ -1,6 +1,6 @@
 ;; The first distance is absolute, not the camera's wrapped byte offset.
 (define RoadCamera (struct 'RoadCamera '(x y z pitch yaw first)))
-(define ProjectedPoint (struct 'ProjectedPoint '(scale width x y priority lanes tag fx fy)))
+(define ProjectedPoint (struct 'ProjectedPoint '(scale width x y priority lanes tag fx fy fscale)))
 (define CameraRotation (struct 'CameraRotation '(cy sy yx cp yz zx sp zz)))
 (define RoadProjection (struct 'RoadProjection '(points first count rotation clips)))
 ;; #f height denotes the initial 224 - horizon, not a projected row.
@@ -10,7 +10,7 @@
   (let ((points (make-vector 128 #f)))
     (let loop ((index 0))
       (when (< index 128)
-        (setf! points index (ProjectedPoint 0 0 0 0 0 0 0 0.0 0.0))
+        (setf! points index (ProjectedPoint 0 0 0 0 0 0 0 0.0 0.0 0.0))
         (loop (+ index 1))))
     (RoadProjection points 0 0 (CameraRotation 0 0 0 0 0 0 0 0) '())))
 
@@ -83,6 +83,7 @@
         (if (or (<= depth near) (>= depth far))
             (begin
               (setf! out 'scale 0)
+              (setf! out 'fscale 0.0)
               ;; Only a rejection on the terminal iteration reaches
               ;; 0x104a9. A subsequent repeat preserves the raw transform.
               (if (= index (- count 1))
@@ -102,6 +103,7 @@
               (setf! out 'y (signed-half (- (perspective-component up scale))))
               (setf! out 'fx (/ (* facross fscale) 4096.0))
               (setf! out 'fy (- (/ (* fup fscale) 4096.0)))
+              (setf! out 'fscale fscale)
               (setf! out 'priority (rom-u16 data (+ 656192 (* 2 depth))))
               (set! candidate (ref out 'y))
               (set! depth-key (ref out 'priority))
@@ -130,10 +132,12 @@
                 (if (and (> fdepth near) (< fdepth far))
                     (let ((fscale (interpolated-scale data fdepth)))
                       (setf! out 'fx (/ (* (camera-across-float rotation px pz) fscale) 4096.0))
-                      (setf! out 'fy (- (/ (* (camera-up-float rotation px py pz) fscale) 4096.0))))
+                      (setf! out 'fy (- (/ (* (camera-up-float rotation px py pz) fscale) 4096.0)))
+                      (setf! out 'fscale fscale))
                     (begin
                       (setf! out 'fx (ref previous 'fx))
-                      (setf! out 'fy (ref previous 'fy))))
+                      (setf! out 'fy (ref previous 'fy))
+                      (setf! out 'fscale (ref previous 'fscale))))
                 (setf! out 'priority (ref previous 'priority)))
               (transform! point out index))
           (setf! out 'lanes (ref point 'lanes))

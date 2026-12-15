@@ -110,27 +110,32 @@
       ((= mode 4)
        (and (>= offset 0) (< offset count)
             (let* ((p0 (ref (ref projection 'points) offset))
-                   (scale0 (ref p0 'scale)))
+                   (scale0 (ref p0 'scale)) (fscale0 (ref p0 'fscale)))
               (and (positive? scale0)
-                   (let ((x (signed-half (+ (ref p0 'x) (floor (/ (* (ref spec 'lateral) scale0) 4096)))))
-                         (y (signed-half (+ (ref p0 'y) (floor (/ (* (ref spec 'y) scale0) 4096)))))
-                         (scale (arithmetic-shift scale0 (- (ref spec 'field44) 4))))
+                   (let* ((x (signed-half (+ (ref p0 'x) (floor (/ (* (ref spec 'lateral) scale0) 4096)))))
+                          (y (signed-half (+ (ref p0 'y) (floor (/ (* (ref spec 'y) scale0) 4096)))))
+                          (fx (+ (ref p0 'fx) (/ (* (ref spec 'lateral) fscale0) 4096.0)))
+                          (fy (+ (ref p0 'fy) (/ (* (ref spec 'y) fscale0) 4096.0)))
+                          (shift (- (ref spec 'field44) 4))
+                          (scale (arithmetic-shift scale0 shift))
+                          (fscale (* fscale0 (expt 2.0 shift))))
                      (and (<= -416 x 416) (<= -352 y 128) (positive? scale)
                           (grid-frame-batch roms (ref p0 'priority) (ref spec 'model) (ref object 'frame)
-                                            (ref spec 'palette) x y scale #f)))))))
+                                            (ref spec 'palette) fx fy fscale #f)))))))
       (else
        (and (>= offset 0) (< (+ offset 1) count)
             (let ((point (grid-fractional-point window projection pos (ref spec 'lateral)
                                                 (ref spec 'side) (ref object 'fraction))))
               (and point
-                   (let ((x (ref point 'x)) (y (ref point 'y))
-                         (scale (arithmetic-shift (ref point 'scale)
-                                                  (if (= mode 11) -3 (- (ref spec 'field44) 4)))))
+                   (let* ((x (ref point 'x)) (y (ref point 'y))
+                          (shift (if (= mode 11) -3 (- (ref spec 'field44) 4)))
+                          (scale (arithmetic-shift (ref point 'scale) shift))
+                          (fscale (* (ref point 'fscale) (expt 2.0 shift))))
                      ;; 0xf16b records even a horizontally clipped projection.
                      (setf! object 'screen-x x)
                      (and (<= -416 x 416) (<= -352 y 128) (positive? scale)
                           (grid-frame-batch roms (ref point 'priority) (ref spec 'model) (ref object 'frame)
-                                            (ref spec 'palette) x y scale #f))))))))))
+                                            (ref spec 'palette) (ref point 'fx) (ref point 'fy) fscale #f))))))))))
 
 ;; 0x12896..0x12909: exact 16-bit halfword overlap test between
 ;; received player box (0x12928) and traffic box (model + 8).
@@ -191,7 +196,7 @@
     ;; 0x11f2c visits appended callbacks this walk. The dispatcher appends all
     ;; leaders before existing vehicles can append timers or leaders add followers.
     (let ((callbacks (ref cabinet 'traffic-callbacks)) (crash (ref cabinet 'crash))
-          (live '()) (leaders '()) (timers '()) (followers '()) (batches '()))
+          (live '()) (leaders '()) (timers '()) (followers '()) (primary '()) (companion '()))
       (define (command! command) (enqueue-sound-command! (ref cabinet 'sound) command))
       (define (spawn! event at)
         (let* ((group (traffic-group event at)) (leader (ref group 0)) (spec (ref leader 'spec)))
@@ -218,7 +223,12 @@
             (when (positive? (ref spec 'hit-command))
               (set! timers (cons (cons 14 (ref spec 'hit-command)) timers))))
           (let ((batch (grid-traffic-batch roms window projection obj)))
-            (when batch (set! batches (cons batch batches))))
+            (if batch
+                (begin
+                  (set! primary (cons batch primary))
+                  (set! companion (cons (grid-companion-batch batch (ref obj 'previous)) companion))
+                  (setf! obj 'previous batch))
+                (setf! obj 'previous #f)))
           (when timed? (advance-traffic-animation! roms obj))))
       (let count ((rest callbacks) (vehicles 0))
         (if (null? rest)
@@ -230,12 +240,14 @@
                  (if (= (car item) 1) (command! (cdr item))
                      (set! live (cons (cons (- (car item) 1) (cdr item)) live))))
                 (else
-                 (when (step-traffic! schedule item travel distance goal? command!) (visible! item))
+                 (if (step-traffic! schedule item travel distance goal? command!)
+                     (visible! item)
+                     (setf! item 'previous #f))
                  (when (ref item 'active?) (set! live (cons item live))))))
         callbacks)
       (setf! cabinet 'traffic-callbacks
              (append (reverse live) (reverse leaders) (reverse timers) (reverse followers)))
-      (reverse batches))))
+      (vector (reverse primary) (reverse companion)))))
 
 ;; Both lists use the vehicle walk's projection. Only the grouped
 ;; rectangles can differ; neither list borrows the mutable road points.
@@ -262,7 +274,7 @@
          (traffic (if (or (zero? timer) (and (ref (ref cabinet 'samples) 'demo?) (positive? elapsed)))
                       (update-grid-traffic! cabinet roms (ref cabinet 'window) projection
                                             received-car (ref (ref shot 'camera) 'pitch))
-                      '()))
+                      #f))
          (view (ref (ref cabinet 'renderer) 'view))
          (panorama (and (not (null? (ref view 'panorama-sprites)))
                         (panorama-sprite-batches!
@@ -277,7 +289,8 @@
     (define (payload index)
       (GridSprites shot entry (ref projection 'clips) hud
                    (append (if panorama (ref panorama index) '())
-                           (append (if batches (ref batches index) '()) traffic))
+                           (append (if batches (ref batches index) '())
+                                   (if traffic (ref traffic index) '())))
                    (if radio (ref radio 'titles) '())))
     ;; 0x12554: scenery collision check against active grouped scenery.
     (let ((crash (ref cabinet 'crash)))
