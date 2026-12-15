@@ -312,28 +312,34 @@
             (error "OutRunners clip exceeds sprite list")))
         (loop (cdr remaining) (min depth key))))))
 
+(define (queue-grid-batch! sprites batch center-only?)
+  (let ((parts (ref batch 'parts)))
+    (unless (queue-sprite-group! sprites (ref batch 'depth) (vector-length parts)
+              (lambda (draw index)
+                (let ((rect (ref parts index)))
+                  (if (and (ref rect 'subpixel?) (not center-only?))
+                      (begin
+                        (set-sprite-subpixel-rectangle! draw (ref rect 'part) (ref rect 'palette)
+                                                        (ref rect 'x) (ref rect 'y)
+                                                        (ref rect 'width) (ref rect 'height))
+                        (setf! draw 'alpha (ref rect 'alpha)))
+                      (set-sprite-rectangle! draw (ref rect 'part) (ref rect 'palette)
+                                             (floor (ref rect 'x)) (floor (ref rect 'y))
+                                             (floor (ref rect 'width)) (floor (ref rect 'height))))
+                  (setf! draw 'center-only? center-only?))))
+      (error "OutRunners batch exceeds sprite list"))))
+
 (define (queue-grid-batches! sprites batches)
   (queue-grid-batches-clipped! sprites batches #f))
 
 (define (queue-grid-batches-clipped! sprites batches center-only?)
-  (for-each
-    (lambda (batch)
-      (let ((parts (ref batch 'parts)))
-        (unless (queue-sprite-group! sprites (ref batch 'depth) (vector-length parts)
-                  (lambda (draw index)
-                    (let ((rect (ref parts index)))
-                      (if (and (ref rect 'subpixel?) (not center-only?))
-                          (begin
-                            (set-sprite-subpixel-rectangle! draw (ref rect 'part) (ref rect 'palette)
-                                                            (ref rect 'x) (ref rect 'y)
-                                                            (ref rect 'width) (ref rect 'height))
-                            (setf! draw 'alpha (ref rect 'alpha)))
-                          (set-sprite-rectangle! draw (ref rect 'part) (ref rect 'palette)
-                                                 (floor (ref rect 'x)) (floor (ref rect 'y))
-                                                 (floor (ref rect 'width)) (floor (ref rect 'height))))
-                      (setf! draw 'center-only? center-only?))))
-          (error "OutRunners batch exceeds sprite list"))))
-    batches))
+  (if (vector? batches)
+      (let ((n (vector-length batches)))
+        (let loop ((i 0))
+          (when (< i n)
+            (queue-grid-batch! sprites (ref batches i) center-only?)
+            (loop (+ i 1)))))
+      (for-each (lambda (batch) (queue-grid-batch! sprites batch center-only?)) batches)))
 
 ;; A list retains the camera used for the car, independently of the
 ;; selected row table. #f denotes a list ending at its first command.
@@ -358,4 +364,4 @@
   (let* ((profile (ref renderer 'profile)) (rows (ref renderer 'rows))
          (scroll (project-grid! renderer window shot profile rows)))
     (draw-grid-layers! renderer rows (still-video (ref renderer 'view) rows (ref profile 'lanes)) scroll
-                       (GridSprites shot entry (ref (ref renderer 'projection) 'clips) '() '() '()))))
+                       (GridSprites shot entry (ref (ref renderer 'projection) 'clips) '() (vector) '()))))

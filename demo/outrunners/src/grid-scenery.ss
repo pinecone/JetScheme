@@ -7,7 +7,7 @@
   (struct 'GridObject '(callback source first number palette side x y mode field44 delay group replacement ticks frame remaining)))
 (define GridMotion
   (struct 'GridMotion '(phase trigger replacement dx dy step rise ticks fraction mirror? screen-x)))
-(define GridGroup (struct 'GridGroup '(flags field45 stride count end history frame remaining box)))
+(define GridGroup (struct 'GridGroup '(flags field45 stride count end frame remaining box)))
 
 (define (make-grid-scenery program section)
   (GridScenery (rom-u32 program (+ 133120 (* 4 section))) 'active 0 section '() '() 0 0))
@@ -98,7 +98,7 @@
                                 (signed-half (rom-u16 program (+ source 22)))
                                 (signed-half (rom-u16 program (+ source 24))))))
               (group (GridGroup (ref program (+ source 6)) (ref program (+ source 7))
-                                stride count end (make-vector count #f) 0 delay box)))
+                                stride count end 0 delay box)))
          (GridObject callback source first number 0 (side 9)
                      (signed-half (word 10)) (signed-half (word 12))
                      0 (ref program (+ source 8)) delay group
@@ -117,7 +117,7 @@
                                 (signed-half (rom-u16 program (+ source 20)))
                                 (signed-half (rom-u16 program (+ source 22))))))
               (group (GridGroup (ref program (+ source 4)) (if (= callback 78376) 0 field)
-                                stride count end (make-vector count #f) 0 delay box)))
+                                stride count end 0 delay box)))
          (GridObject callback source first number (word 2) (side 7)
                      (signed-half (word 8)) (signed-half (word 10))
                      (if (= callback 78376) field 0) (ref program (+ source 6)) delay group #f 0 0 delay)))
@@ -276,27 +276,6 @@
          (variant (ref data (+ (- (rom-u32 data (+ 366796 row)) 1048576) index))))
     (grid-scenery-variant-parts data object base variant paired?)))
 
-;; The address comparison is on the low halfword alone. Current art,
-;; palette and bucket survive even when the companion uses midpoints.
-(define (grid-companion-batch batch previous)
-  (let* ((parts (ref batch 'parts)) (part (ref (ref parts 0) 'part))
-         (old (and previous (ref previous 'parts))))
-    (define (address shape) (bitwise-and 65535 (ref shape 'address)))
-    (if (or (not old) (not (= (vector-length parts) (vector-length old)))
-            (not (= (address part) (address (ref (ref old 0) 'part)))))
-        batch
-        (let ((result (make-vector (vector-length parts) #f)))
-          (let loop ((index 0))
-            (when (< index (vector-length parts))
-              (let ((rect (ref parts index)) (prior (ref old index)))
-                (define (mid field)
-                  (* 0.5 (+ (ref rect field) (ref prior field))))
-                (setf! result index (GridRectangle (ref rect 'part) (ref rect 'palette)
-                                                   (mid 'x) (mid 'y) (mid 'width) (mid 'height)
-                                                   (ref rect 'subpixel?) (ref rect 'alpha))))
-              (loop (+ index 1))))
-          (GridBatch (ref batch 'depth) result)))))
-
 (define (grid-group-batch roms object base palette point half-width paired?)
   (let ((scale (ref point 'scale)) (fscale (ref point 'fscale)) (data (ref roms 'data)))
     (define (project value) (floor (/ (* value scale) 4096)))
@@ -384,11 +363,10 @@
 ;; 0x18087 / 0x1815e / 0x18337 use mode 10, independent of road depth.
 ;; A newly scheduled destination must first pass outside the viewport.
 ;; An outgoing object survives the seam only until its next invisible walk.
-(define (panorama-sprite-batches! view scroll limit distance)
+(define (emit-panorama-sprite-batches! view scroll limit distance primary companion)
   (let* ((roms (ref (ref view 'art) 'roms)) (turn (ref view 'turn))
          (inset (ref (ref (ref view 'frame) 'viewport) 'inset))
-         (seam? (and turn (eq? (ref turn 'phase) 'returning)))
-         (primary '()) (companion '()))
+         (seam? (and turn (eq? (ref turn 'phase) 'returning))))
     (define (emit! object x y scale alpha)
       (define (batch left top zoom)
         (let ((b (grid-frame-batch roms (if (eq? (ref object 'kind) 'growing) 2 1)
@@ -403,8 +381,8 @@
                                 (* 0.5 (+ scale (ref previous 2))))
                          current)))
         (setf! object 'previous (vector x y scale))
-        (set! primary (cons current primary))
-        (set! companion (cons middle companion))))
+        (vector-push! primary current)
+        (vector-push! companion middle)))
     (define (step! object)
       (let* ((kind (ref object 'kind)) (flashing? (eq? kind 'flashing))
              (raw-rel (- (+ (ref scroll 'x) 160.0) (ref object 'anchor)))
@@ -437,8 +415,12 @@
               (setf! object 'y y)
               (emit! object x y (ref object 'scale) (if flashing? 0.5 1.0)))))
         (or visible? (not (ref object 'leaving?)))))
-    (setf! view 'panorama-sprites (filter step! (ref view 'panorama-sprites)))
-    (vector (reverse primary) (reverse companion))))
+    (setf! view 'panorama-sprites (filter step! (ref view 'panorama-sprites)))))
+
+(define (panorama-sprite-batches! view scroll limit distance)
+  (let ((primary (vector)) (companion (vector)))
+    (emit-panorama-sprite-batches! view scroll limit distance primary companion)
+    (vector primary companion)))
 
 ;; 0x12bf8: cycle palette from a negative-offset-looped halfword table.
 (define (advance-palette-cycle! program object)
@@ -454,9 +436,8 @@
 
 ;; 0xf834..0xf8e5 and 0xfb82..0xfc33 intersect the stride sequence
 ;; with [travel, travel + count) and retire once end <= travel.
-;; Each sample keeps its fixed index in the object's history vector.
 (define (emit-grid-group! roms window projection object emit!)
-  (let* ((group (ref object 'group)) (history (ref group 'history))
+  (let* ((group (ref object 'group))
          (callback (ref object 'callback)) (number (ref object 'number))
          (paired? (or (= callback 76823) (= callback 77296)))
          (base (ref (read-sprite-frame roms number (ref group 'frame)) 0))
@@ -464,16 +445,14 @@
          (palette (rom-u16 program (sprite-palette-list program (ref object 'palette))))
          (travel (ref projection 'first))
          (limit (+ travel (ref projection 'count))))
-    (let loop ((index 0) (sample (ref object 'first)))
+    (let loop ((sample (ref object 'first)))
       (when (and (< sample (ref group 'end)) (< sample limit))
         (when (>= sample travel)
           (let* ((point (ref (ref projection 'points) (- sample travel)))
                  (width (road-half-width (road-point window sample)))
                  (batch (grid-group-batch roms object base palette point width paired?)))
-            (when batch
-              (emit! batch (grid-companion-batch batch (ref history index))))
-            (setf! history index batch)))
-        (loop (+ index 1) (+ sample (ref group 'stride)))))))
+            (when batch (emit! batch))))
+        (loop (+ sample (ref group 'stride)))))))
 
 ;; 0x13348 replaces the list once. 0x13356 and 0x13460 compare live
 ;; distance before animation, independently of the projected sample.
@@ -574,21 +553,43 @@
                                     (opposite? (- t-right p-left) (- t-left p-right)))
                                (loop (+ sample stride))))))))))))
 
-;; 0x13457 returns while the vehicle timer is live.
-(define (grid-scenery-batches! scenery roms window projection timer position speed race-remaining created sound)
-  (let ((primary '()) (companion '()) (travel (ref projection 'first))
-        (program (ref roms 'program)))
-    (define (emit! main other)
-      (set! primary (cons main primary))
-      (set! companion (cons other companion)))
-    (define (emit-overlay! object)
-      ;; 0x12cbe selects mode 0. Replace 30 Hz odd-walk flicker with true 50% linear alpha.
-      (let ((batch (set-batch-alpha!
-                     (grid-frame-batch roms 0 (ref object 'number) (ref object 'frame)
-                                       (ref object 'palette) (- (ref object 'x) 160)
-                                       (- (ref object 'y) 222) 256 #f)
-                     0.5)))
-        (emit! batch batch)))
+;; Pure read-only scenery emission appending directly into `out` vector (used for t=0.5 and t=1.0).
+(define (emit-grid-scenery-batches! scenery roms window projection timer created companion? out)
+  (define (emit! batch) (vector-push! out batch))
+  (define (emit-overlay! object)
+    ;; 0x12cbe selects mode 0. Replace 30 Hz odd-walk flicker with true 50% linear alpha.
+    (emit! (set-batch-alpha!
+             (grid-frame-batch roms 0 (ref object 'number) (ref object 'frame)
+                               (ref object 'palette) (- (ref object 'x) 160)
+                               (- (ref object 'y) 222) 256 #f)
+             0.5)))
+  (for-each
+    (lambda (object)
+      (let ((callback (ref object 'callback)) (mode (ref object 'mode)))
+        (cond ((and (ref object 'group) (zero? mode)) (emit-grid-group! roms window projection object emit!))
+              ((= mode 97) (emit-fork-road! roms window projection object emit!))
+              ((= mode 96) (emit-overlay! object))
+              ((= mode 98)
+               (let* ((palette (+ 103 (bitwise-and (quotient (ref object 'ticks) 4) 3)))
+                      (info (ref object 'replacement))
+                      (y (- (ref object 'y) 222))
+                      (row-y (if (and companion? (ref info 1)) (* 0.5 (+ y (ref info 1))) y)))
+                 (emit! (grid-frame-batch roms 413 57 0 palette 0 row-y 256 #f))))
+              ((and (or (landmark? callback) (moving-scenery? callback))
+                    (eq? 'waiting (ref (ref object 'replacement) 'phase))) #f)
+              ((and (= callback 78704) (ref object 'replacement)) #f)
+              ((or (zero? timer) (not (= callback 78865)))
+               (let ((batch (grid-single-batch roms object window projection timer)))
+                 (when batch (emit! batch)))))))
+    (ref scenery 'objects))
+  (for-each (lambda (object)
+              (when (= (ref object 'mode) 96)
+                (emit-overlay! object)))
+            created))
+
+;; Advance scenery simulation state for one 30 Hz walk (no emission).
+(define (step-grid-scenery! scenery roms travel timer position speed race-remaining created sound)
+  (let ((program (ref roms 'program)))
     (unless (>= timer 0) (error "OutRunners scenery negative timer"))
     (when (zero? timer)
       (setf! scenery 'objects
@@ -611,31 +612,26 @@
               (enqueue-sound-command! sound (rom-u16 program (+ (ref object 'source) 16)))))
           (when (= callback 76658)
             (advance-palette-cycle! program object))
-          (cond ((and (ref object 'group) (zero? mode)) (emit-grid-group! roms window projection object emit!))
-                ((= mode 97) (emit-fork-road! roms window projection object emit!))
-                ((= mode 96) (emit-overlay! object))
-                ((= mode 98)
-                 ;; 0x13502: "FORK AHEAD" HUD sign.
-                 (let* ((ticks (+ 1 (ref object 'ticks)))
-                        (palette (+ 103 (bitwise-and (quotient ticks 4) 3)))
-                        (info (ref object 'replacement)) (y (- (ref object 'y) 222))
-                        (middle (if (ref info 1) (floor (/ (+ y (ref info 1)) 2)) y))
-                        (batch (grid-frame-batch roms 413 57 0 palette 0 y 256 #f)))
-                   (setf! info 1 y)
-                   (setf! object 'ticks ticks)
-                   (emit! batch (if (= y middle) batch
-                                    (grid-frame-batch roms 413 57 0 palette 0 middle 256 #f)))))
-                ((and (or (landmark? callback) (moving-scenery? callback))
-                      (eq? 'waiting (ref (ref object 'replacement) 'phase))) #f)
-                ((and (= callback 78704) (ref object 'replacement)) #f)
-                ((or (zero? timer) (not (= callback 78865)))
-                 (let ((batch (grid-single-batch roms object window projection timer)))
-                   (when batch (emit! batch batch)))))))
+          (when (= mode 98)
+            (setf! object 'ticks (+ 1 (ref object 'ticks))))))
       (ref scenery 'objects))
     ;; 0x12ce4 continues straight into the first movement on creation.
     (for-each (lambda (object)
                 (when (= (ref object 'mode) 96)
-                  (advance-grid-single! roms object position travel speed race-remaining)
-                  (emit-overlay! object)))
-              created)
-    (vector (reverse primary) (reverse companion))))
+                  (advance-grid-single! roms object position travel speed race-remaining)))
+              created)))
+
+(define (commit-scenery-hud-history! scenery)
+  (for-each (lambda (object)
+              (when (= (ref object 'mode) 98)
+                (setf! (ref object 'replacement) 1 (- (ref object 'y) 222))))
+            (ref scenery 'objects)))
+
+;; 0x13457 returns while the vehicle timer is live.
+(define (grid-scenery-batches! scenery roms window projection timer position speed race-remaining created sound)
+  (step-grid-scenery! scenery roms (ref projection 'first) timer position speed race-remaining created sound)
+  (let ((primary (vector)) (companion (vector)))
+    (emit-grid-scenery-batches! scenery roms window projection timer created #f primary)
+    (emit-grid-scenery-batches! scenery roms window projection timer created #t companion)
+    (commit-scenery-hud-history! scenery)
+    (vector primary companion)))

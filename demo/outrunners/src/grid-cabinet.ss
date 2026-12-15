@@ -32,7 +32,8 @@
       stage next-section fork-choice pending-fork? choices route
       outgoing-fork received-fork seen-fork
       outgoing-event received-event seen-event event-choice received-choice
-      traffic-tables traffic-schedule traffic-callbacks traffic-section crash goal timeout sound)))
+      traffic-tables traffic-schedule traffic-callbacks traffic-section crash goal timeout sound
+      mid-projection prev-shot prev-car)))
 
 ;; Rows are borrowed until the next write to that phase. #f means no
 ;; profile has been scanned into it. Root is not a visible sprite buffer.
@@ -60,7 +61,8 @@
                  empty empty lists phase 'walk (+ 40 adjustment) adjustment #f #f #f
                  0 section 0 #f (make-vector 5 0) (make-vector 6 section) 0 0 0 0 0 0 0 0
                  tables (make-traffic-schedule tables section (GameAssignments 1 (make-vector 6 0) #f #f) 12288)
-                 '() section (make-crash-state program number) (make-goal-state) #f (make-sound-queue))))
+                 '() section (make-crash-state program number) (make-goal-state) #f (make-sound-queue)
+                 (make-road-projection) #f #f)))
 
 ;; 0x3f595 publishes before 0x3f608 exchanges stacks. With the other
 ;; seat idle, every 30 Hz walk is followed by two 60 Hz VBLANKs:
@@ -102,9 +104,18 @@
           (else (error "OutRunners grid still waiting for walk")))))
 
 ;; 0xee87 (mode 5), 0xefee (mode 11), 0xf0a3 (mode 4) -> 0xf15c..0xf19c.
-(define (grid-traffic-batch roms window projection object)
+;; `half-back?` projects the vehicle at t=0.5 between the previous and current walk.
+(define (grid-traffic-batch roms window projection object half-back?)
   (let* ((spec (ref object 'spec)) (mode (ref spec 'mode))
-         (pos (ref object 'position)) (travel (ref projection 'first))
+         (raw-pos (ref object 'position))
+         (raw-frac (if half-back? (- (ref object 'fraction) (* 0.5 (ref object 'speed))) (ref object 'fraction)))
+         (pos (cond ((< raw-frac 0.0) (- raw-pos 1))
+                    ((>= raw-frac 128.0) (+ raw-pos 1))
+                    (else raw-pos)))
+         (frac (cond ((< raw-frac 0.0) (+ raw-frac 128.0))
+                     ((>= raw-frac 128.0) (- raw-frac 128.0))
+                     (else raw-frac)))
+         (travel (ref projection 'first))
          (count (ref projection 'count)) (offset (- pos travel)))
     (cond
       ((= mode 4)
@@ -125,14 +136,14 @@
       (else
        (and (>= offset 0) (< (+ offset 1) count)
             (let ((point (grid-fractional-point window projection pos (ref spec 'lateral)
-                                                (ref spec 'side) (ref object 'fraction))))
+                                                (ref spec 'side) frac)))
               (and point
                    (let* ((x (ref point 'x)) (y (ref point 'y))
                           (shift (if (= mode 11) -3 (- (ref spec 'field44) 4)))
                           (scale (arithmetic-shift (ref point 'scale) shift))
                           (fscale (* (ref point 'fscale) (expt 2.0 shift))))
                      ;; 0xf16b records even a horizontally clipped projection.
-                     (setf! object 'screen-x x)
+                     (unless half-back? (setf! object 'screen-x x))
                      (and (<= -416 x 416) (<= -352 y 128) (positive? scale)
                           (grid-frame-batch roms (ref point 'priority) (ref spec 'model) (ref object 'frame)
                                             (ref spec 'palette) (ref point 'fx) (ref point 'fy) fscale #f))))))))))
@@ -180,8 +191,8 @@
                     (else (setf! object 'frame next)))))))))
 
 ;; 0x13a38..0x13f61: switch traffic section when driver crosses into
-;; new section, dispatch due events, move, retire, and emit visible traffic.
-(define (update-grid-traffic! cabinet roms window projection driver pitch)
+;; new section, dispatch due events, move, retire, and push visible traffic into `out`.
+(define (update-grid-traffic-into! cabinet roms window projection driver pitch out)
   (let* ((schedule (ref cabinet 'traffic-schedule))
          (travel (ref driver 'travel))
          (distance (ref driver 'distance))
@@ -196,7 +207,7 @@
     ;; 0x11f2c visits appended callbacks this walk. The dispatcher appends all
     ;; leaders before existing vehicles can append timers or leaders add followers.
     (let ((callbacks (ref cabinet 'traffic-callbacks)) (crash (ref cabinet 'crash))
-          (live '()) (leaders '()) (timers '()) (followers '()) (primary '()) (companion '()))
+          (live '()) (leaders '()) (timers '()) (followers '()))
       (define (command! command) (enqueue-sound-command! (ref cabinet 'sound) command))
       (define (spawn! event at)
         (let* ((group (traffic-group event at)) (leader (ref group 0)) (spec (ref leader 'spec)))
@@ -222,13 +233,8 @@
             ;; The first decrement from 15 happens on the contact walk.
             (when (positive? (ref spec 'hit-command))
               (set! timers (cons (cons 14 (ref spec 'hit-command)) timers))))
-          (let ((batch (grid-traffic-batch roms window projection obj)))
-            (if batch
-                (begin
-                  (set! primary (cons batch primary))
-                  (set! companion (cons (grid-companion-batch batch (ref obj 'previous)) companion))
-                  (setf! obj 'previous batch))
-                (setf! obj 'previous #f)))
+          (let ((batch (grid-traffic-batch roms window projection obj #f)))
+            (when batch (vector-push! out batch)))
           (when timed? (advance-traffic-animation! roms obj))))
       (let count ((rest callbacks) (vehicles 0))
         (if (null? rest)
@@ -240,14 +246,56 @@
                  (if (= (car item) 1) (command! (cdr item))
                      (set! live (cons (cons (- (car item) 1) (cdr item)) live))))
                 (else
-                 (if (step-traffic! schedule item travel distance goal? command!)
-                     (visible! item)
-                     (setf! item 'previous #f))
+                 (when (step-traffic! schedule item travel distance goal? command!) (visible! item))
                  (when (ref item 'active?) (set! live (cons item live))))))
         callbacks)
       (setf! cabinet 'traffic-callbacks
-             (append (reverse live) (reverse leaders) (reverse timers) (reverse followers)))
-      (vector (reverse primary) (reverse companion)))))
+             (append (reverse live) (reverse leaders) (reverse timers) (reverse followers))))))
+
+(define (update-grid-traffic! cabinet roms window projection driver pitch)
+  (let ((out (vector)))
+    (update-grid-traffic-into! cabinet roms window projection driver pitch out)
+    out))
+
+(define (emit-mid-traffic-batches! cabinet roms window mid-projection half-back? out)
+  (for-each
+    (lambda (item)
+      (when (and (not (pair? item)) (ref item 'active?))
+        (let ((batch (grid-traffic-batch roms window mid-projection item half-back?)))
+          (when batch (vector-push! out batch)))))
+    (ref cabinet 'traffic-callbacks)))
+
+(define (mid-wrapped-angle a b period)
+  (let* ((half (* 0.5 period))
+         (raw (+ (- b a) half))
+         (delta (- (- raw (* period (floor (/ raw period)))) half)))
+    (modulo (+ a (floor (* 0.5 delta))) period)))
+
+(define (interpolate-grid-shot prev curr)
+  (let ((c0 (ref prev 'camera)) (c1 (ref curr 'camera)))
+    (if (> (abs (- (ref c1 'first) (ref c0 'first))) 16)
+        curr
+        (let ((mid-cam (RoadCamera (* 0.5 (+ (ref c0 'x) (ref c1 'x)))
+                                   (* 0.5 (+ (ref c0 'y) (ref c1 'y)))
+                                   (* 0.5 (+ (ref c0 'z) (ref c1 'z)))
+                                   (mid-wrapped-angle (ref c0 'pitch) (ref c1 'pitch) 4096)
+                                   (mid-wrapped-angle (ref c0 'yaw) (ref c1 'yaw) 4096)
+                                   (floor (* 0.5 (+ (ref c0 'first) (ref c1 'first)))))))
+          (GridShot mid-cam (ref curr 'near) (ref curr 'far) (ref curr 'horizon)
+                    (mid-wrapped-angle (ref prev 'yaw) (ref curr 'yaw) 4096)
+                    (mid-wrapped-angle (ref prev 'pitch) (ref curr 'pitch) 4096)
+                    (floor (* 0.5 (+ (ref prev 'origin) (ref curr 'origin)))))))))
+
+(define (interpolate-grid-entry prev-car entry)
+  (let ((car (ref entry 'car)))
+    (if (or (not prev-car) (not (= (ref prev-car 'number) (ref car 'number))))
+        entry
+        (GridEntry (GridCar (* 0.5 (+ (ref prev-car 'x) (ref car 'x)))
+                            (* 0.5 (+ (ref prev-car 'y) (ref car 'y)))
+                            (* 0.5 (+ (ref prev-car 'z) (ref car 'z)))
+                            (ref car 'number) (ref car 'body) (ref car 'frame)
+                            (ref car 'distance) (ref car 'lateral) (ref car 'travel))
+                   (ref entry 'label?) (ref entry 'braking?) (ref entry 'wheels)))))
 
 ;; Both lists use the vehicle walk's projection. Only the grouped
 ;; rectangles can differ; neither list borrows the mutable road points.
@@ -271,27 +319,45 @@
                      (ref cabinet 'wheels)))
          ;; 0x9c9b: while not launched (+0x31c clear) and timer >= 60, self gets the 1P label.
          (entry (GridEntry received-car (and (positive? timer) (>= timer 60)) braking? wheels))
-         (traffic (if (or (zero? timer) (and (ref (ref cabinet 'samples) 'demo?) (positive? elapsed)))
-                      (update-grid-traffic! cabinet roms (ref cabinet 'window) projection
-                                            received-car (ref (ref shot 'camera) 'pitch))
-                      #f))
+         (traffic-active? (or (zero? timer) (and (ref (ref cabinet 'samples) 'demo?) (positive? elapsed))))
          (view (ref (ref cabinet 'renderer) 'view))
-         (panorama (and (not (null? (ref view 'panorama-sprites)))
-                        (panorama-sprite-batches!
-                          view (ref cabinet 'pending)
-                          (if (zero? elapsed) (ref cabinet 'limit)
-                              (grid-road-limit (ref (ref cabinet 'road) 'previous)))
-                          (ref (ref cabinet 'position) 'distance))))
-         (batches (and (> elapsed 1)
-                       (grid-scenery-batches! (ref cabinet 'scenery) roms (ref cabinet 'window) projection
-                                              timer (ref cabinet 'position) (ref (ref cabinet 'vehicle) 'speed)
-                                              (ref race 'remaining) created (ref cabinet 'sound)))))
-    (define (payload index)
-      (GridSprites shot entry (ref projection 'clips) hud
-                   (append (if panorama (ref panorama index) '())
-                           (append (if batches (ref batches index) '())
-                                   (if traffic (ref traffic index) '())))
-                   (if radio (ref radio 'titles) '())))
+         (window (ref cabinet 'window))
+         (scenery (ref cabinet 'scenery))
+         (prev-shot (ref cabinet 'prev-shot))
+         (prev-car (ref cabinet 'prev-car))
+         (mid-shot (if prev-shot (interpolate-grid-shot prev-shot shot) shot))
+         (mid-entry (if prev-shot (interpolate-grid-entry prev-car entry) entry))
+         (mid-proj (if prev-shot
+                       (let ((mp (ref cabinet 'mid-projection)))
+                         (project-road! mp roms window
+                                        (ref mid-shot 'camera) (ref mid-shot 'near) (ref mid-shot 'far))
+                         mp)
+                       projection))
+         (primary-scenery (vector))
+         (companion-scenery (vector))
+         (titles (if radio (ref radio 'titles) '())))
+    (unless (null? (ref view 'panorama-sprites))
+      (emit-panorama-sprite-batches!
+        view (ref cabinet 'pending)
+        (if (zero? elapsed) (ref cabinet 'limit)
+            (grid-road-limit (ref (ref cabinet 'road) 'previous)))
+        (ref (ref cabinet 'position) 'distance)
+        primary-scenery companion-scenery))
+    (when (> elapsed 1)
+      (step-grid-scenery! scenery roms (ref projection 'first) timer (ref cabinet 'position)
+                          (ref (ref cabinet 'vehicle) 'speed) (ref race 'remaining)
+                          created (ref cabinet 'sound))
+      (emit-grid-scenery-batches! scenery roms window projection timer created #f primary-scenery)
+      (emit-grid-scenery-batches! scenery roms window mid-proj timer created #t companion-scenery)
+      (commit-scenery-hud-history! scenery))
+    (when traffic-active?
+      (update-grid-traffic-into! cabinet roms window projection
+                                 received-car (ref (ref shot 'camera) 'pitch) primary-scenery)
+      (emit-mid-traffic-batches! cabinet roms window mid-proj (if prev-shot #t #f) companion-scenery))
+    (setf! cabinet 'prev-shot shot)
+    (setf! cabinet 'prev-car received-car)
+    (let ((primary-root (GridSprites shot entry (ref projection 'clips) hud primary-scenery titles))
+          (companion-root (GridSprites mid-shot mid-entry (ref mid-proj 'clips) hud companion-scenery titles)))
     ;; 0x12554: scenery collision check against active grouped scenery.
     (let ((crash (ref cabinet 'crash)))
       (when (and (zero? timer) (not (ref crash 'active?)) (zero? (ref crash 'cooldown))
@@ -306,8 +372,8 @@
       (let ((scenery (ref cabinet 'scenery)))
         (setf! scenery 'objects (append (ref scenery 'objects) created))))
     (when radio (walk-grid-titles! radio roms))
-    (setf! cabinet 'group (payload 0))
-    (setf! cabinet 'companion (if (or panorama batches) (payload 1) (ref cabinet 'group)))))
+    (setf! cabinet 'group primary-root)
+    (setf! cabinet 'companion companion-root))))
 
 ;; 0xde37..0xdeb2 and 0xdf79..0xe007: solo fork handshake & stage time award.
 (define (advance-fork-handshake! cabinet program received)

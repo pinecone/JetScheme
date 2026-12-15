@@ -6,7 +6,7 @@
 (define TrafficSchedule (struct 'TrafficSchedule '(events index base difficulty lookahead)))
 (define TrafficObject
   (struct 'TrafficObject '(spec ahead position fraction speed remaining slowing? frame delay anim-remaining
-                           screen-x hit-step active? passed? previous)))
+                           screen-x hit-step active? passed?)))
 
 (define (traffic-spec program offset behavior)
   ;; 0x13b6c and 0x13e24: a model pointer, signed side and lateral
@@ -105,7 +105,7 @@
     (let loop ((index 0) (at position) (ahead #f))
       (when (< index (vector-length members))
         (let* ((spec (ref members index))
-               (object (TrafficObject spec ahead at 0 (ref spec 'speed) (ref event 'duration) #f 0 0 0 0 0 #t #f #f)))
+               (object (TrafficObject spec ahead at 0 (ref spec 'speed) (ref event 'duration) #f 0 0 0 0 0 #t #f)))
           (setf! objects index object)
           (loop (+ index 1) (signed-half (- at (ref event 'spacing))) object))))
     objects))

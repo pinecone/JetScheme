@@ -46,7 +46,7 @@
                      (let ((batch (fork-road-batch part palette (ref point 'priority)
                                                    near-y near-x near-scale far-y far-x far-scale
                                                    (- bottom far-y))))
-                       (emit! batch batch))
+                       (emit! batch))
                      (strips (+ index 1) far-y far-x far-scale far-y))))))))
     (let find-visible ((index 0))
       (when (< index end)

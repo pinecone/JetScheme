@@ -164,8 +164,16 @@
                             (ref video 'road-pages) (- (ref result 'age)))))
     (draw-grid-layers! renderer (ref publication 'rows) video (ref publication 'scroll)
       (if (null? batches) group
-          (GridSprites (ref group 'shot) #f (ref group 'clips) (ref group 'hud)
-                       (append batches (ref group 'scenery)) (ref group 'titles))))))
+          (let* ((scenery (ref group 'scenery))
+                 (out (vector)))
+            (for-each (lambda (b) (vector-push! out b)) batches)
+            (let ((n (vector-length scenery)))
+              (let loop ((i 0))
+                (when (< i n)
+                  (vector-push! out (ref scenery i))
+                  (loop (+ i 1)))))
+            (GridSprites (ref group 'shot) #f (ref group 'clips) (ref group 'hud)
+                         out (ref group 'titles)))))))
 
 (define (result-sprite! result depth sprite frame palette x y scale)
   (let* ((view (ref result 'view)) (roms (ref (ref result 'art) 'roms)))
