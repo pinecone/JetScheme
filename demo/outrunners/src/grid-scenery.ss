@@ -373,24 +373,34 @@
              (unless (zero? pointer)
                (setf! target 'frame (if (= pointer 4294967295) 0 next))))))))
 
+(define (set-batch-alpha! batch alpha)
+  (let ((parts (ref batch 'parts)))
+    (let loop ((i 0))
+      (when (< i (vector-length parts))
+        (setf! (ref parts i) 'alpha alpha)
+        (loop (+ i 1)))))
+  batch)
+
 ;; 0x18087 / 0x1815e / 0x18337 use mode 10, independent of road depth.
 ;; A newly scheduled destination must first pass outside the viewport.
 ;; An outgoing object survives the seam only until its next invisible walk.
 (define (panorama-sprite-batches! view scroll limit distance)
   (let* ((roms (ref (ref view 'art) 'roms)) (turn (ref view 'turn))
+         (inset (ref (ref (ref view 'frame) 'viewport) 'inset))
          (seam? (and turn (eq? (ref turn 'phase) 'returning)))
          (primary '()) (companion '()))
-    (define (emit! object x y scale)
+    (define (emit! object x y scale alpha)
       (define (batch left top zoom)
-        (grid-frame-batch roms (if (eq? (ref object 'kind) 'growing) 2 1)
-                          (ref object 'number) (ref object 'frame) (ref object 'palette)
-                          (- left 160) (- top 222) zoom #f))
+        (let ((b (grid-frame-batch roms (if (eq? (ref object 'kind) 'growing) 2 1)
+                                   (ref object 'number) (ref object 'frame) (ref object 'palette)
+                                   (- left 160.0) (- top 222.0) zoom #f)))
+          (if (< alpha 1.0) (set-batch-alpha! b alpha) b)))
       ;; 0xf3c8 averages anchors and scales before applying part offsets.
       (let* ((previous (ref object 'previous)) (current (batch x y scale))
              (middle (if previous
-                         (batch (floor (/ (+ x (ref previous 0)) 2))
-                                (floor (/ (+ y (ref previous 1)) 2))
-                                (quotient (+ scale (ref previous 2)) 2))
+                         (batch (* 0.5 (+ x (ref previous 0)))
+                                (* 0.5 (+ y (ref previous 1)))
+                                (* 0.5 (+ scale (ref previous 2))))
                          current)))
         (setf! object 'previous (vector x y scale))
         (set! primary (cons current primary))
@@ -400,7 +410,7 @@
              (raw-rel (- (+ (ref scroll 'x) 160.0) (ref object 'anchor)))
              (relative (- raw-rel (* 1024.0 (floor (/ raw-rel 1024.0)))))
              (x (if flashing? (- 672.0 relative) (- 800.0 (* 1.25 relative))))
-             (visible? (<= (abs (- x 160.0)) (+ 160.0 (ref object 'radius))))
+             (visible? (<= (abs (- x 160.0)) (+ 160.0 inset (ref object 'radius))))
              (offset (ref object 'offset)))
         (unless (ref object 'delay)
           (let ((delay (sprite-frame-delay roms (ref object 'number))))
@@ -410,8 +420,7 @@
             (setf! object 'start-distance (- distance (ref object 'start-distance)))))
         (when seam? (setf! object 'leaving? #t))
         (when flashing?
-          (advance-grid-animation! roms object object)
-          (setf! object 'odd? (not (ref object 'odd?))))
+          (advance-grid-animation! roms object object))
         (unless visible?
           (setf! object 'entered? #t)
           (setf! object 'previous #f))
@@ -422,12 +431,11 @@
                    (scale (quotient (bitwise-and sine 65535) 64)))
               (setf! object 'scale (min 256 scale))
               (when (>= scale 256) (setf! object 'start-distance #f))))
-          (when (and visible? (not (ref object 'odd?)))
-            (let* ((top (- (+ 255 offset) (ref scroll 'y)))
+          (when visible?
+            (let* ((top (- (+ 255.0 offset) (ref scroll 'y)))
                    (y (if flashing? top (max top (- limit offset)))))
-              (when (or flashing? (> (abs (- y (ref object 'y))) 1))
-                (setf! object 'y y))
-              (emit! object x (ref object 'y) (ref object 'scale)))))
+              (setf! object 'y y)
+              (emit! object x y (ref object 'scale) (if flashing? 0.5 1.0)))))
         (or visible? (not (ref object 'leaving?)))))
     (setf! view 'panorama-sprites (filter step! (ref view 'panorama-sprites)))
     (vector (reverse primary) (reverse companion))))
@@ -574,12 +582,13 @@
       (set! primary (cons main primary))
       (set! companion (cons other companion)))
     (define (emit-overlay! object)
-      (when (odd? (ref (ref object 'replacement) 2))
-        ;; 0x12cbe selects mode 0. The zero-initialized depth is unchanged.
-        (let ((batch (grid-frame-batch roms 0 (ref object 'number) (ref object 'frame)
+      ;; 0x12cbe selects mode 0. Replace 30 Hz odd-walk flicker with true 50% linear alpha.
+      (let ((batch (set-batch-alpha!
+                     (grid-frame-batch roms 0 (ref object 'number) (ref object 'frame)
                                        (ref object 'palette) (- (ref object 'x) 160)
-                                       (- (ref object 'y) 222) 256 #f)))
-          (emit! batch batch))))
+                                       (- (ref object 'y) 222) 256 #f)
+                     0.5)))
+        (emit! batch batch)))
     (unless (>= timer 0) (error "OutRunners scenery negative timer"))
     (when (zero? timer)
       (setf! scenery 'objects

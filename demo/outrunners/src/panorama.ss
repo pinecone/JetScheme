@@ -31,7 +31,7 @@
 (define TimedFade (struct 'TimedFade '(delay table batch)))
 (define PanoramaSprite
   (struct 'PanoramaSprite '(kind number palette anchor offset radius start-distance
-                           entered? leaving? delay remaining frame odd? scale y previous)))
+                           entered? leaving? delay remaining frame scale y previous)))
 
 ;; 0x17e34: the second half of the directory is for in-section turns.
 (define (schedule-panorama-effects! view slot direct?)
@@ -60,7 +60,7 @@
                                          (rom-u16 program (+ record 6)) (rom-u16 program (+ record 8))
                                          (rom-u16 program (+ record 10))
                                          (and (eq? kind 'growing) (rom-u32 program (+ record 12)))
-                                         direct? #f #f 0 0 #f 256 0 #f))))))
+                                         direct? #f #f 0 0 256 0 #f))))))
         (loop (+ entry 8))))))
 
 ;; 0x17efa: a negative displacement is relative to the following word.

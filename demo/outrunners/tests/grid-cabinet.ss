@@ -305,7 +305,7 @@
   ($check (= 49 (ref object 'scale)))
   ($check (= 112 (ref object 'y)))
   (let ((next (panorama-sprite-batches! view (BackgroundScroll -152 160) 113 17)))
-    ($check (= 112 (ref object 'y)))
+    ($check (= 113 (ref object 'y)))
     ($check (= -10 (ref (ref (ref (car (ref next 0)) 'parts) 1) 'x)))
     ($check (= -5 (ref (ref (ref (car (ref next 1)) 'parts) 1) 'x))))
   (panorama-sprite-batches! view (BackgroundScroll -160 160) 115 1808)
@@ -314,15 +314,16 @@
   (panorama-sprite-batches! view (BackgroundScroll -160 160) 115 2400)
   ($check (= 256 (ref object 'scale))))
 
-;; 0x18337 increments the frame timer even on walks without emission.
+;; 0x18337 replaces 30 Hz odd-walk flicker with continuous 50% linear alpha.
 (let* ((view (make-race-view art 4)) (scroll (BackgroundScroll -160 160))
        (first (panorama-sprite-batches! view scroll 112 0))
        (second (panorama-sprite-batches! view scroll 112 0)))
-  ($check (null? (ref first 0)))
+  ($check (= 2 (length (ref first 0))))
+  ($check (= 0.5 (ref (ref (ref (car (ref first 0)) 'parts) 0) 'alpha)))
   ($check (= 2 (length (ref second 0))))
   ($check (= 1 (ref (car (ref second 0)) 'depth)))
   ($check (= 1 (ref (car (ref view 'panorama-sprites)) 'frame)))
-  ($check (null? (ref (panorama-sprite-batches! view scroll 112 0) 1))))
+  ($check (= 2 (length (ref (panorama-sprite-batches! view scroll 112 0) 1)))))
 
 ;; Section 14's fixed object enters only after passing offscreen. The
 ;; outgoing seam does not retire it until it leaves the viewport.
@@ -355,7 +356,9 @@
     ($check (= -312 (ref part 'x)))
     ($check (= -174 (ref part 'y))))
   (setf! scenery 'objects objects)
-  ($check (null? (ref (walk '()) 0)))
+  (let ((second (walk '())))
+    ($check (= 2 (length (ref second 0))))
+    ($check (= 0.5 (ref (ref (ref (car (ref second 0)) 'parts) 0) 'alpha))))
   ($check (= 0 (ref left 'frame)))
   (walk '())
   ($check (= 1 (ref left 'frame)))

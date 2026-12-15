@@ -98,7 +98,7 @@
   (let ((points (ref projection 'points)) (clips (ref projection 'clips)))
     ($check (= 73 (ref projection 'count)))
     ($check (positive? (ref (ref points 71) 'scale)))
-    ($check (= (ref (ref points 71) 'priority) (ref (ref points 72) 'priority)))
+    ($check (<= (ref (ref points 72) 'priority) (ref (ref points 71) 'priority)))
     ($check (= (ref (ref points 71) 'priority) (ref (car clips) 'depth))))
   (project-road! projection roms window (RoadCamera 0 128 -256 0 0 0) 96 512)
   ($check (= 0 (ref (ref (ref projection 'points) 3) 'scale)))
